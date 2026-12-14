@@ -59,6 +59,13 @@ Codex configuration and login itself. Models are not hard-coded: the adapter lis
 Install: `npm install -g @agentclientprotocol/codex-acp` (or nothing: npx fetches it at the first
 session), and log in once with `codex login` or set `OPENAI_API_KEY` / `CODEX_API_KEY`.
 
+**Node.js.** The adapter needs Node.js 22.15 or newer (it imports `node:zlib`'s zstd; an older
+Node fails with `SyntaxError: The requested module 'node:zlib' does not provide an export named
+'createZstdDecompress'`). When the PATH's `node` is older, Odin looks for a new enough one in the
+version managers' folders (nvm, fnm, volta, asdf, mise, n, nvm-windows) and Homebrew's kegs and
+puts it first on the adapter's PATH (`src/engine/node_runtime.*`, the profile's `min_node`; Gemini
+CLI: 20). With none, the session says which version it needs instead of the stack trace.
+
 Tested with a scripted adapter of the same shape (`tests/fakes/fake_codex_acp.py`, run by
 `tests/unit_engines.cpp` with any python 3, Unix and Windows); not yet against the real adapter. The UI (session tab, chat, AI CHANGES, Builds, the team,
 the explorer's places) talks to the interfaces in `src/engine/engine.hpp`, not to a CLI.

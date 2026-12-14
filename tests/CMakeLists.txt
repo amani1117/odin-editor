@@ -236,6 +236,7 @@ add_test(NAME unit_acp COMMAND editor_acp_tests)
 add_executable(editor_engines_tests
 	unit_engines.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/engine_catalog.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/node_runtime.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/engine_picker.cpp
 	${PROJECT_SOURCE_DIR}/src/team/persona.cpp
 	${PROJECT_SOURCE_DIR}/src/session/handoff.cpp

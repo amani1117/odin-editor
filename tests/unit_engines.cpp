@@ -11,9 +11,11 @@
 #include "engine/acp_protocol.hpp"
 #include "engine/engine_catalog.hpp"
 #include "engine/engine_picker.hpp"
+#include "engine/node_runtime.hpp"
 #include "engine/slash_commands.hpp"
 #include "team/persona.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <format>
@@ -282,6 +284,39 @@ void test_handoff() {
 	Json line = Json::object({ { "type", Json("user") }, { "message", Json::object({ { "role", Json("user") }, { "content", Json(wrapped) } }) } });
 	back.apply(line);
 	CHECK(back.size() == 2 && back.blocks()[0].kind == session::Block::Kind::Notice && back.blocks()[1].text == "Now add a test");
+}
+
+// Node.js for the engines that need a newer one than the PATH's (engine/node_runtime)
+static void test_node_runtime() {
+	const auto v = ed::node::parse("v22.15.0");
+	CHECK(v && v->major == 22 && v->minor == 15 && v->patch == 0);
+	CHECK(ed::node::parse("node-v20.1.3") && ed::node::parse("node-v20.1.3")->patch == 3);
+	CHECK(!ed::node::parse("lts"));
+	const ed::node::Version min = *ed::node::parse("22.15");
+	CHECK(ed::node::at_least(*ed::node::parse("24.0.0"), min) && !ed::node::at_least(*ed::node::parse("22.14.9"), min));
+	// the PATH's is new enough: nothing to change
+	CHECK(ed::node::choose(min, "v24.19.0", {}).ok && ed::node::choose(min, "v24.19.0", {}).bin.empty());
+	// an old one on the PATH: the newest managed one that does goes first
+	const std::vector<ed::node::Install> installs = { { "/n/18/bin", *ed::node::parse("18.20.0") }, { "/n/22/bin", *ed::node::parse("22.15.1") },
+		{ "/n/23/bin", *ed::node::parse("23.1.0") } };
+	const ed::node::Pick p = ed::node::choose(min, "v18.20.0", installs);
+	CHECK(p.ok && p.bin == "/n/23/bin" && p.found == "v18.20.0");
+	// none does: not ok, says what was found
+	const ed::node::Pick none = ed::node::choose(min, "v18.20.0", { installs[0] });
+	CHECK(!none.ok && none.bin.empty());
+	// folders named by version under a temp home (nvm's layout)
+	const fs::path home = fs::temp_directory_path() / "odin-node-test";
+	fs::remove_all(home);
+	fs::create_directories(home / ".nvm/versions/node/v22.16.0/bin");
+	files::write(home / ".nvm/versions/node/v22.16.0/bin/node", "");
+	fs::create_directories(home / ".nvm/versions/node/v16.0.0/bin");
+	files::write(home / ".nvm/versions/node/v16.0.0/bin/node", "");
+	const auto found = ed::node::managed_installs(home);
+	// (NVM_DIR and Homebrew's kegs of this machine may add more: only ours are checked, and the order)
+	auto has = [&](int major) { return std::any_of(found.begin(), found.end(), [&](const auto& i) { return i.version.major == major && i.bin.string().starts_with(home.string()); }); };
+	CHECK(has(22) && has(16));
+	CHECK(std::is_sorted(found.begin(), found.end(), [](const auto& a, const auto& b) { return ed::node::at_least(a.version, b.version) && !ed::node::at_least(b.version, a.version); }));
+	fs::remove_all(home);
 }
 
 // a line-splitting pipe between the fake's reader threads and the test
@@ -811,6 +846,7 @@ int main() {
 	fs::remove_all(dir, error);
 	fs::create_directories(dir, error);
 	test_profiles();
+	test_node_runtime();
 	test_detect(dir);
 	test_picker();
 	test_handoff();

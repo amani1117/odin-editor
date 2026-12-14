@@ -1,4 +1,5 @@
 #include "engine/acp_engine.hpp"
+#include "engine/node_runtime.hpp"
 #include "core/brand.hpp"
 
 #include "session/attachments.hpp"
@@ -42,6 +43,7 @@ struct AcpEngineSession::Impl {
 	fs::path cwd;
 	std::vector<std::string> pending_transcript; // lines before the session has its id
 	bool exit_reported = false;
+	std::string node_problem; // the Node.js it needs is nowhere: said when it exits
 
 	void drain();
 	void apply(acp::Out& out);
@@ -147,6 +149,27 @@ bool AcpEngineSession::start(const StartParams& params) {
 	if (!params.native_agent.empty()) apply_native_agent(im.profile, params.native_agent, argv, native_mode);
 	std::vector<std::string> env = params.extra_env;
 	env.insert(env.end(), im.profile.env.begin(), im.profile.env.end());
+	// a Node program that needs a newer Node than the PATH's (codex-acp: 22.15): a new enough one first
+	if (const auto min = im.profile.min_node.empty() || is_remote_cwd(params.cwd) ? std::nullopt : node::parse(im.profile.min_node)) {
+		const node::Pick pick = node::pick(*min);
+		if (!pick.bin.empty()) {
+			const char* path = std::getenv("PATH");
+#ifdef _WIN32
+			const char sep = ';';
+#else
+			const char sep = ':';
+#endif
+			env.push_back("PATH=" + pick.bin.string() + (path && *path ? std::string(1, sep) + path : std::string()));
+			// npx / node themselves from there too (the PATH lookup of the spawn is the editor's)
+			std::error_code error;
+			for (const char* tool : { "node", "npx", "npm" })
+				if (!argv.empty() && argv[0] == tool && fs::exists(pick.bin / tool, error)) argv[0] = (pick.bin / tool).string();
+		} else if (!pick.ok) {
+			im.node_problem = std::format(
+				"{} needs Node.js {} or newer{}. Install a newer one (`nvm install 22`, `brew install node` or nodejs.org), then start the session again.",
+				im.profile.name, im.profile.min_node, pick.found.empty() ? std::string(", and none was found") : std::format(" (found {})", pick.found));
+		}
+	}
 	im.process = Process::spawn(
 		argv, params.cwd,
 		[inbox, schedule](std::string_view chunk) {
@@ -243,7 +266,7 @@ void AcpEngineSession::Impl::drain() {
 		Event e;
 		e.kind = Event::Kind::Exited;
 		e.code = code;
-		e.text = std::move(errors);
+		e.text = node_problem.empty() ? std::move(errors) : node_problem;
 		out.events.push_back(std::move(e));
 	}
 	apply(out);

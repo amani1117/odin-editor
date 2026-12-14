@@ -67,6 +67,7 @@ std::vector<EngineProfile> builtin_profiles() {
 		p.docs = "https://github.com/agentclientprotocol/codex-acp";
 		p.instructions_files = { "AGENTS.md" };
 		p.lists_skills = true;
+		p.min_node = "22.15"; // the adapter imports node:zlib's createZstdDecompress
 		// the adapter's session id is Codex's own thread id (its rollout in ~/.codex/sessions)
 		p.resume_args = { "codex", "resume", "{id}" };
 		p.builtin = true;
@@ -146,6 +147,7 @@ std::vector<EngineProfile> builtin_profiles() {
 		p.modes = { { "manual", "default" }, { "plan", "plan" }, { "acceptEdits", "auto_edit|autoEdit" }, { "auto", "auto_edit|autoEdit" },
 			{ "bypassPermissions", "yolo" } };
 		p.install = "npm install -g @google/gemini-cli";
+		p.min_node = "20.0";
 		p.login = "gemini  (sign in once in a terminal, or GEMINI_API_KEY)";
 		p.credential_files = { ".gemini/oauth_creds.json" };
 		p.credential_env = { "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI" };

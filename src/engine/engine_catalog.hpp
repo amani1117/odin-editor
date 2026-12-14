@@ -77,6 +77,9 @@ struct EngineProfile {
 	bool native_subagents = false;
 	// it tells the model its installed skills itself: a bot is told only the ones it relies on
 	bool lists_skills = false;
+	// the Node.js it needs at least ("22.15"; "" none or not a Node program): engine/node_runtime
+	// finds one that new when the PATH's is older
+	std::string min_node;
 	// models that work whether or not a session listed them, with their names ({"opus", "Opus 5.5"}):
 	// Claude Code's aliases
 	std::vector<std::pair<std::string, std::string>> model_aliases;
