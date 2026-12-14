@@ -1,8 +1,11 @@
 #include "panels/panels.hpp"
 #include "engine/engine.hpp"
+#include "engine/engine_setup.hpp"
+#include "engine/skill_dirs.hpp"
+#include "hub/hub.hpp"
 
 #include "app/editor_app.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/sessions.hpp"
 #include "core/files.hpp"
 #include "core/profile.hpp"
 #include "core/process.hpp"
@@ -66,20 +69,9 @@ void ExternalPanels::init() {
 		live.id = "claude"; // its command stays panels.toggle.claude
 		live.title = "Live Bots";
 		add_panel(std::move(live), true);
-		// the integration is offered in the panel only where Claude Code is installed
-		std::weak_ptr<bool> alive = alive_;
-		run_async([this, alive] {
-			const bool has_claude = !Process::which("claude").empty();
-			post_ui([this, alive, has_claude] {
-				const auto a = alive.lock();
-				if (!a || !*a || !has_claude) return;
-				claude_cli_ = true;
-				for (size_t i = 0; i < panels_.size(); ++i) {
-					if (panels_[i]->claude && panels_[i]->active) rebuild(i);
-				}
-			});
-		});
 	}
+	// Live Bots' "not installed" row: only where Claude Code is installed (its plugin's hooks feed it)
+	claude_cli_ = engine::Registry::get().engine("claude").id() == "claude" && engine::Registry::get().engine("claude").available();
 	for (const PanelConfig& p : c.panels) {
 		if (p.id.empty() || p.id == "claude") continue;
 		add_panel(p, false);
@@ -87,12 +79,32 @@ void ExternalPanels::init() {
 	auto& cmds = app_.commands();
 	cmds.add("panels.refresh", "Panels: Refresh", "", [this] { refresh_all(); });
 	cmds.add("panels.next_attention", "Panels: Next Item Waiting for Me", "", [this] { next_attention(); });
-	cmds.add("claude.integration.install", "Claude: Install Integration (editor plugin for Claude Code)", "", [this] { install_integration(); });
-	cmds.add("claude.integration.uninstall", "Claude: Uninstall Integration", "", [this] { uninstall_integration(); });
-	// the workspace's remote host: its own ~/.claude gets the plugin (docs/remote.md)
-	cmds.add("claude.integration.install_remote", "Claude: Install Integration on the Remote Host", "", [this] {
+	// Odin's integration in the engine in use (engine::Setup): offered where it has one and is installed.
+	// The title names the engine; it follows the engine in use when the palette asks (available runs first).
+	auto retitle = [this](const char* id, const std::string& title) {
+		for (const auto& command : app_.commands().all()) {
+			if (command->id == id && command->title != title) command->title = title;
+		}
+	};
+	cmds.add("ai.integration.install", "AI: Install Odin Integration", "", [this] { install_integration(); }, [this, retitle] {
+		retitle("ai.integration.install", std::format("AI: Install Odin Integration ({})", engine::Registry::get().short_name()));
+		return integration_offerable();
+	});
+	cmds.add("ai.integration.uninstall", "AI: Uninstall Odin Integration", "", [this] { uninstall_integration(); }, [this, retitle] {
+		retitle("ai.integration.uninstall", std::format("AI: Uninstall Odin Integration ({})", engine::Registry::get().short_name()));
+		return integration_offerable();
+	});
+	// the workspace's remote host: the engine's own setup there gets it (docs/remote.md)
+	cmds.add("ai.integration.install_remote", "AI: Install Odin Integration on the Remote Host", "", [this] {
 		install_remote_integration(files::remote_base(files::generic(app_.workspace().current_root())), false);
 	}, [this] { return files::is_remote(app_.workspace().current_root()); });
+	// the ids before (the Hub's skills, keybindings, the assistant's run_editor_command): untitled
+	// aliases, still Claude Code's plugin whatever the engine in use (what they always did)
+	cmds.add("claude.integration.install", "", "", [this] { install_integration("claude"); });
+	cmds.add("claude.integration.uninstall", "", "", [this] { uninstall_integration("claude"); });
+	cmds.add("claude.integration.install_remote", "", "", [this] {
+		install_remote_integration(files::remote_base(files::generic(app_.workspace().current_root())), false, "claude");
+	});
 	panels::trim_events_log();
 	update_counts();
 	offer_integration();
@@ -220,7 +232,7 @@ void ExternalPanels::apply(size_t index, std::string text) {
 	} else if (p.claude) {
 		p.state = panels::claude_events_panel(p.text, 50, static_cast<long long>(std::time(nullptr)), kLiveMaxAge);
 		// the sessions of this workspace are in AI SESSIONS already (with their state): not twice
-		std::erase_if(p.state.items, [this](const panels::Item& item) { return app_.claude().find_record(item.id) != nullptr; });
+		std::erase_if(p.state.items, [this](const panels::Item& item) { return app_.sessions().find_record(item.id) != nullptr; });
 	} else {
 		p.state = panels::parse_panel(p.text);
 	}
@@ -230,7 +242,7 @@ void ExternalPanels::apply(size_t index, std::string text) {
 	std::erase_if(p.expanded, [&](const std::string& id) { return !ids.count(id); });
 	if (!p.selected.empty() && !ids.count(p.selected)) {
 		p.selected.clear();
-		app_.claude().set_changes_scope({});
+		app_.sessions().set_changes_scope({});
 	}
 	rebuild(index);
 	update_counts();
@@ -289,12 +301,13 @@ void ExternalPanels::rebuild(size_t index) {
 			if (ex.section_collapsed(section)) ex.set_section_collapsed(section, false);
 		}
 	}
-	// LIVE AGENTS: the Claude Code integration, one small row only while it matters (Claude Code
-	// is installed, its sessions in a terminal would not show without it)
-	if (p.claude && !integrated && claude_cli_) {
+	// LIVE BOTS: Claude Code's Odin plugin, one small row only while it matters (Claude Code is
+	// installed and the engine in use: its sessions in a terminal would not show without the
+	// plugin's hooks; the other engines have no hooks Odin installs, their Odin sessions show anyway)
+	if (p.claude && !integrated && claude_cli_ && engine::Registry::get().default_id() == "claude") {
 		const Rid row = make(R"(<HBox Spacing="4" Slot.Padding="8,2,4,2">
-				<Label Name="t" Class="dim" FontSize="11" Wrap="true" Slot.Fill="1" Slot.VAlign="Center">Claude Code integration not installed</Label>
-				<Button Name="b" Style="Flat" Slot.VAlign="Center" Tooltip="The editor's plugin for Claude Code: its sessions in a terminal show here, and Claude gets the editor's tools">Install</Button>
+				<Label Name="t" Class="dim" FontSize="11" Wrap="true" Slot.Fill="1" Slot.VAlign="Center">Odin integration for Claude Code not installed</Label>
+				<Button Name="b" Style="Flat" Slot.VAlign="Center" Tooltip="Odin's plugin for Claude Code: its sessions in a terminal show here, and they get Odin's tools: review, status, questions">Install</Button>
 			</HBox>)");
 		if (row != R_INVALID_ID) {
 			Rwidget_add_child(p.list, row);
@@ -302,7 +315,7 @@ void ExternalPanels::rebuild(size_t index) {
 		}
 	}
 	if (p.claude && (st.status == panels::PanelState::Status::Missing || (st.status == panels::PanelState::Status::Ok && st.items.empty()))) {
-		note("No bots at work outside this window \xE2\x80\x94 sessions in a terminal or another window (any engine) show up here when they finish or need you.", "muted");
+		note("No bots at work outside this window \xE2\x80\x94 Odin sessions in another window (any engine) and Claude Code in a terminal (its Odin plugin) show up here when they finish or need you.", "muted");
 		return;
 	}
 	if (st.status == panels::PanelState::Status::Missing) {
@@ -338,7 +351,7 @@ void ExternalPanels::rebuild(size_t index) {
 		// the engine it runs on (LIVE AGENTS)
 		if (!item.badge.empty()) {
 			engine::Engine& eng = engine::Registry::get().engine(item.badge);
-			set_text(Rwidget_find(row, "e"), eng.id() == item.badge ? eng.name() : item.badge);
+			set_text(Rwidget_find(row, "e"), eng.id() == item.badge ? engine::Registry::get().short_name(item.badge) : item.badge);
 			set_visible(Rwidget_find(row, "eb"), true);
 		}
 		set_text(Rwidget_find(row, "s"), item.subtitle);
@@ -430,12 +443,12 @@ void ExternalPanels::clicked(const Binding& b) {
 		// the selected item narrows the Changes to its folders; clicking it again lets go
 		if (p.selected == item->id && open) {
 			p.selected.clear();
-			app_.claude().set_changes_scope({});
+			app_.sessions().set_changes_scope({});
 		} else {
 			for (auto& other : panels_) other->selected.clear();
 			p.selected = item->id;
 			std::vector<fs::path> scope(item->scope_paths.begin(), item->scope_paths.end());
-			app_.claude().set_changes_scope(scope);
+			app_.sessions().set_changes_scope(scope);
 		}
 		for (size_t i = 0; i < panels_.size(); ++i) rebuild(i);
 		break;
@@ -456,7 +469,7 @@ void ExternalPanels::clicked(const Binding& b) {
 	case kFooterEntry:
 		if (b.index < p.state.footer.size() && !p.state.footer[b.index].path.empty()) app_.docs().open(fs::path(p.state.footer[b.index].path));
 		break;
-	case kInstall: install_integration(); break;
+	case kInstall: install_integration("claude"); break;
 	default: break;
 	}
 }
@@ -489,7 +502,7 @@ void ExternalPanels::run_action(size_t index, const panels::Item& item, const pa
 	Panel& p = *panels_[index];
 	// LIVE AGENTS' own action: the session's tab
 	if (p.claude) {
-		if (action.id == "focus") app_.claude().focus_session(item.id, item.scope_paths.empty() ? fs::path() : fs::path(item.scope_paths.front()));
+		if (action.id == "focus") app_.sessions().focus_session(item.id, item.scope_paths.empty() ? fs::path() : fs::path(item.scope_paths.front()));
 		return;
 	}
 	if (p.config.action.empty()) {
@@ -522,7 +535,7 @@ void ExternalPanels::run_action(size_t index, const panels::Item& item, const pa
 				break;
 			case panels::ActionOutcome::Kind::Conversation:
 				// "needs a conversation": the Claude session of that folder, with the text in its prompt
-				app_.claude().prompt_in(scope.empty() ? fs::path() : fs::path(scope), outcome.text);
+				app_.sessions().prompt_in(scope.empty() ? fs::path() : fs::path(scope), outcome.text);
 				app_.toast().show(Toast::Kind::Info, label + ": the prompt is ready in the AI session");
 				break;
 			case panels::ActionOutcome::Kind::Failed: {
@@ -553,20 +566,90 @@ void ExternalPanels::next_attention() {
 	app_.status("Nothing waits for you in the panels.");
 }
 
-void ExternalPanels::install_integration() {
+namespace {
+
+// what the engine's Setup needs here: the projects open (this computer's), the editor's own skills
+engine::SetupContext local_context(EditorApp& app) {
+	std::vector<fs::path> roots;
+	for (const WorkspaceRoot& r : app.workspace().roots().list()) {
+		if (!files::is_remote(r.path)) roots.push_back(r.path);
+	}
+	return engine::default_context(std::move(roots), Hub::editor_skills_dir());
+}
+
+// a remote host's: its home, the remote server as Odin's MCP server, its CLIs (Process routes a remote cwd)
+engine::SetupContext remote_context(const fs::path& home, const std::string& server_exe) {
+	engine::SetupContext ctx;
+	ctx.home = home;
+	ctx.exe = fs::path(server_exe);
+	ctx.run = [](const std::vector<std::string>& argv, const fs::path& cwd) { return Process::run(argv, cwd); };
+	return ctx;
+}
+
+std::string engine_name(const std::string& id) {
+	engine::Engine& e = engine::Registry::get().engine(id);
+	return e.id() == id ? e.name() : id;
+}
+
+bool offered(const std::string& place, const std::string& engine_id) {
+	std::string text;
+	files::read(panels::integration_offers_file(), text);
+	return panels::integration_offered(text, place, engine_id);
+}
+
+void mark_offered(const std::string& place, const std::string& engine_id) {
+	std::string text;
+	files::read(panels::integration_offers_file(), text);
+	std::error_code error;
+	fs::create_directories(panels::integration_offers_file().parent_path(), error);
+	files::write(panels::integration_offers_file(), panels::with_integration_offered(std::move(text), place, engine_id));
+}
+
+// after an install / uninstall: the editor's own skills in the engine's skills folder, where it
+// has one (Codex, Antigravity; Claude Code's plugin carries them already). Worker thread.
+void publish_skills(const std::string& engine_id, bool publish) {
+	if (engine_id == "claude") return;
+	if (publish) engine::publish_odin_skills(engine_id);
+	else engine::unpublish_odin_skills(engine_id);
+}
+
+} // namespace
+
+bool ExternalPanels::integration_offerable() const {
+	const std::string id = engine::Registry::get().default_id();
+	engine::Engine& e = engine::Registry::get().engine(id);
+	return e.id() == id && engine::setup_of(id)->caps().integration && e.available();
+}
+
+void ExternalPanels::install_integration(const std::string& engine_id) {
+	const std::string id = engine::choice_engine(engine_id);
+	const std::shared_ptr<const engine::Setup> setup = engine::setup_of(id);
+	const std::string name = engine_name(id);
+	if (!setup->caps().integration) {
+		app_.status("{}: Odin has nothing to install into it (its sessions get Odin's tools from Odin itself).", name);
+		return;
+	}
 	if (integration_busy_) return;
 	integration_busy_ = true;
-	app_.status("Claude: installing the integration...");
+	app_.status("{}: installing Odin's integration...", name);
+	const engine::SetupContext ctx = local_context(app_);
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive] {
-		std::string log;
-		const bool ok = engine::Registry::get().engine().integration().install(log);
-		post_ui([this, alive, ok, log] {
+	run_async([this, alive, setup, ctx, id, name] {
+		const engine::OpResult r = setup->install_integration(ctx);
+		if (r.ok) publish_skills(id, true);
+		post_ui([this, alive, r, id, name] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			integration_busy_ = false;
-			if (ok) app_.toast().show(Toast::Kind::Info, "Claude integration installed: Claude gets the editor's tools (review, status, questions), and its sessions in a terminal that end or wait for you show in Live Bots.");
-			else app_.toast().show(Toast::Kind::Error, "Claude integration: install failed", "View output", [this, log] { show_output("claude plugin install", log); });
+			const std::string log = r.command + "\n" + r.error;
+			if (!r.ok) {
+				app_.toast().show(Toast::Kind::Error, name + ": Odin integration failed", "View output", [this, log] { show_output("Odin integration", log); });
+			} else if (id == "claude") {
+				app_.toast().show(Toast::Kind::Info, "Odin integration installed in Claude Code: its sessions get Odin's tools (review, status, questions), and the ones in a terminal that end or wait for you show in Live Bots.");
+			} else {
+				app_.toast().show(Toast::Kind::Info, std::format("Odin integration installed in {}: its sessions, Odin's or a terminal's, get Odin's tools (review, status, questions).", name));
+			}
+			if (id != "claude") mark_offered({}, id); // installed: never offered again
 			refresh_all();
 			for (size_t i = 0; i < panels_.size(); ++i) {
 				if (panels_[i]->claude) rebuild(i);
@@ -581,30 +664,36 @@ void ExternalPanels::update_integration_quietly() {
 	std::weak_ptr<bool> alive = alive_;
 	run_async([this, alive] {
 		std::string log;
-		const bool ok = engine::Registry::get().engine().integration().install(log);
+		// Claude Code's plugin (versioned), whatever the engine in use
+		const bool ok = panels::install_integration(log);
 		post_ui([this, alive, ok, log] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			integration_busy_ = false;
-			if (ok) app_.status("Claude integration updated (plugin {}).", panels::kPluginVersion);
-			else app_.toast().show(Toast::Kind::Error, "Claude integration: update failed", "View output", [this, log] { show_output("claude plugin install", log); });
+			if (ok) app_.status("Odin integration for Claude Code updated (plugin {}).", panels::kPluginVersion);
+			else app_.toast().show(Toast::Kind::Error, "Odin integration for Claude Code: update failed", "View output", [this, log] { show_output("claude plugin install", log); });
 		});
 	});
 }
 
-void ExternalPanels::uninstall_integration() {
-	if (integration_busy_) return;
+void ExternalPanels::uninstall_integration(const std::string& engine_id) {
+	const std::string id = engine::choice_engine(engine_id);
+	const std::shared_ptr<const engine::Setup> setup = engine::setup_of(id);
+	const std::string name = engine_name(id);
+	if (!setup->caps().integration || integration_busy_) return;
 	integration_busy_ = true;
+	const engine::SetupContext ctx = local_context(app_);
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive] {
-		std::string log;
-		const bool ok = engine::Registry::get().engine().integration().uninstall(log);
-		post_ui([this, alive, ok, log] {
+	run_async([this, alive, setup, ctx, id, name] {
+		const engine::OpResult r = setup->uninstall_integration(ctx);
+		if (r.ok) publish_skills(id, false);
+		post_ui([this, alive, r, name] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			integration_busy_ = false;
-			if (ok) app_.toast().show(Toast::Kind::Info, "Claude integration removed.");
-			else app_.toast().show(Toast::Kind::Error, "Claude integration: uninstall failed", "View output", [this, log] { show_output("claude plugin uninstall", log); });
+			const std::string log = r.command + "\n" + r.error;
+			if (r.ok) app_.toast().show(Toast::Kind::Info, name + ": Odin integration removed.");
+			else app_.toast().show(Toast::Kind::Error, name + ": removing Odin's integration failed", "View output", [this, log] { show_output("Odin integration", log); });
 			for (size_t i = 0; i < panels_.size(); ++i) {
 				if (panels_[i]->claude) {
 					panels_[i]->read_once = false; // its "not installed" note
@@ -617,67 +706,93 @@ void ExternalPanels::uninstall_integration() {
 
 void ExternalPanels::offer_remote_integration(const std::string& key) {
 	if (!app_.config().claude_integration_panel) return;
+	// Claude Code's plugin there, once installed: kept up to date whatever the engine in use
 	const fs::path file = panels::remote_integration_file(key);
 	panels::IntegrationState state = panels::load_integration_state(file);
 	if (panels::integration_outdated(state) && state.attempted != panels::kPluginVersion) {
 		state.attempted = panels::kPluginVersion;
 		panels::save_integration_state(state, file);
-		install_remote_integration(key, true);
+		install_remote_integration(key, true, "claude");
 		return;
 	}
 	if (state.installed && !panels::plugin_agents_hash().empty() && state.agents != panels::plugin_agents_hash() &&
 		state.attempted != "agents:" + panels::plugin_agents_hash()) {
 		state.attempted = "agents:" + panels::plugin_agents_hash();
 		panels::save_integration_state(state, file);
-		install_remote_integration(key, true);
+		install_remote_integration(key, true, "claude");
 		return;
 	}
-	if (state.offered || state.installed) return;
-	// only where Claude Code is installed (asked there, off the UI thread)
+	// the engine in use (asked again for another one), when Odin has an integration for it
+	const std::string id = engine::Registry::get().default_id();
+	const std::shared_ptr<const engine::Setup> setup = engine::setup_of(id);
+	if (!setup->caps().integration) return;
+	if (id == "claude" ? (state.offered || state.installed) : offered(key, id)) return;
+	// only where its CLI is installed (asked there, off the UI thread)
 	const std::shared_ptr<remote::Host> host = remote::host_by_key(key);
 	if (!host || host->home().empty()) return;
 	const fs::path home(remote::join(host->target(), host->home()));
+	const std::string cli = setup->tool_command();
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, key, home] {
-		const ProcessResult r = Process::run({ "claude", "--version" }, home);
-		const bool has_claude = r.started && r.exit_code == 0;
-		post_ui([this, alive, key, has_claude] {
+	run_async([this, alive, key, home, cli, id] {
+		const ProcessResult r = Process::run({ cli, "--version" }, home);
+		const bool has_cli = r.started && r.exit_code == 0;
+		post_ui([this, alive, key, has_cli, id] {
 			const auto a = alive.lock();
-			if (!a || !*a || !has_claude) return;
-			const fs::path f = panels::remote_integration_file(key);
-			panels::IntegrationState s = panels::load_integration_state(f);
-			if (s.offered) return;
-			s.offered = true;
-			panels::save_integration_state(s, f);
+			if (!a || !*a || !has_cli || engine::Registry::get().default_id() != id) return;
+			if (id == "claude") {
+				const fs::path f = panels::remote_integration_file(key);
+				panels::IntegrationState s = panels::load_integration_state(f);
+				if (s.offered) return;
+				s.offered = true;
+				panels::save_integration_state(s, f);
+			} else {
+				if (offered(key, id)) return;
+				mark_offered(key, id);
+			}
 			const std::shared_ptr<remote::Host> h = remote::host_by_key(key);
-			app_.toast().show(Toast::Kind::Info,
-				std::format("Claude Code on {}: install the editor's plugin there too (its hooks and bots, in that host's ~/.claude)?",
-					h ? h->target().label() : key),
-				"Install", [this, key] { install_remote_integration(key, false); }, 15.0);
+			const std::string where = h ? h->target().label() : key;
+			const std::string question = id == "claude"
+				? std::format("Claude Code on {}: install Odin's plugin there too (its hooks, tools and bots, in that host's ~/.claude)?", where)
+				: std::format("{} on {}: give it Odin's tools there too (Odin's MCP server, through its own CLI)?", engine_name(id), where);
+			app_.toast().show(Toast::Kind::Info, question, "Install", [this, key, id] { install_remote_integration(key, false, id); }, 15.0);
 		});
 	});
 }
 
-void ExternalPanels::install_remote_integration(const std::string& key, bool quiet) {
+void ExternalPanels::install_remote_integration(const std::string& key, bool quiet, const std::string& engine_id) {
+	const std::string id = engine::choice_engine(engine_id);
+	const std::string name = engine_name(id);
+	const std::shared_ptr<const engine::Setup> setup = engine::setup_of(id);
+	if (!setup->caps().integration) {
+		app_.status("{}: Odin has nothing to install into it.", name);
+		return;
+	}
 	const std::shared_ptr<remote::Host> host = remote::host_by_key(key);
 	if (!host || !host->connected()) {
-		app_.status("Claude integration: {} is not connected.", key);
+		app_.status("Odin integration: {} is not connected.", key);
 		return;
 	}
 	const fs::path home(remote::join(host->target(), host->home()));
 	const std::string exe = host->server_executable();
 	const std::string label = host->target().label();
-	if (!quiet) app_.status("Claude: installing the integration on {}...", label);
+	if (!quiet) app_.status("{}: installing Odin's integration on {}...", name, label);
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, key, home, exe, label, quiet] {
+	run_async([this, alive, key, home, exe, label, quiet, id, name, setup] {
 		std::string log;
-		const bool ok = panels::install_remote_integration(key, home, exe, log);
-		post_ui([this, alive, ok, log, label, quiet] {
+		bool ok = false;
+		if (id == "claude") {
+			ok = panels::install_remote_integration(key, home, exe, log); // the plugin, written there first
+		} else {
+			const engine::OpResult r = setup->install_integration(remote_context(home, exe));
+			ok = r.ok;
+			log = r.command + "\n" + r.error;
+		}
+		post_ui([this, alive, ok, log, label, quiet, name] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
-			if (ok && quiet) app_.status("Claude integration on {} updated (plugin {}).", label, panels::kPluginVersion);
-			else if (ok) app_.toast().show(Toast::Kind::Info, "Claude integration installed on " + label + ".");
-			else app_.toast().show(Toast::Kind::Error, "Claude integration on " + label + ": install failed", "View output", [this, log] { show_output("claude plugin install", log); });
+			if (ok && quiet) app_.status("{}: Odin integration on {} updated (plugin {}).", name, label, panels::kPluginVersion);
+			else if (ok) app_.toast().show(Toast::Kind::Info, std::format("{}: Odin integration installed on {}.", name, label));
+			else app_.toast().show(Toast::Kind::Error, std::format("{} on {}: Odin integration failed", name, label), "View output", [this, log] { show_output("Odin integration", log); });
 		});
 	});
 }
@@ -685,8 +800,8 @@ void ExternalPanels::install_remote_integration(const std::string& key, bool qui
 void ExternalPanels::offer_integration() {
 	if (!app_.config().claude_integration_panel) return;
 	panels::IntegrationState state = panels::load_integration_state();
-	// installed by an older editor (or from another folder): updated quietly, so Claude gets the
-	// current MCP tools and the program path its MCP server runs
+	// Claude Code's plugin installed by an older editor (or from another folder): updated quietly, so
+	// Claude Code gets the current MCP tools and the program path its MCP server runs
 	// once per plugin version (never every start: the `claude` CLI is run for it)
 	if (panels::integration_outdated(state) && state.attempted != panels::kPluginVersion) {
 		state.attempted = panels::kPluginVersion;
@@ -702,25 +817,40 @@ void ExternalPanels::offer_integration() {
 		update_integration_quietly();
 		return;
 	}
-	// this copy of the program is not the one Claude's MCP server runs: ask, don't do it behind your back
+	// this copy of the program is not the one Claude Code's MCP server runs: ask, don't do it behind your back
 	if (panels::integration_moved(state)) {
-		app_.toast().show(Toast::Kind::Info, "The Claude integration runs another copy of the editor (moved or a new download).",
-			"Update", [this] { install_integration(); }, 20.0);
+		app_.toast().show(Toast::Kind::Info, "Odin's plugin for Claude Code runs another copy of Odin (moved or a new download).",
+			"Update", [this] { install_integration("claude"); }, 20.0);
 		return;
 	}
-	if (state.offered || state.installed) return;
-	// only where Claude Code is installed
+	// the engine in use (asked again once another one is), where Odin has an integration for it and
+	// its CLI is installed
+	if (!integration_offerable()) return;
+	const std::string id = engine::Registry::get().default_id();
+	if (id == "claude") {
+		if (state.offered || state.installed) return;
+		state.offered = true;
+		panels::save_integration_state(state);
+		app_.toast().show(Toast::Kind::Info, "Give Claude Code Odin's tools, and show its sessions of your terminals that end or wait for you in the sidebar (Live Bots)?",
+			"Install", [this] { install_integration("claude"); }, 15.0);
+		return;
+	}
+	if (offered({}, id)) return;
+	// already there (installed by hand, another copy of Odin): nothing to ask
+	const std::shared_ptr<const engine::Setup> setup = engine::setup_of(id);
+	const engine::SetupContext ctx = local_context(app_);
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive] {
-		const bool has_claude = !Process::which("claude").empty();
-		post_ui([this, alive, has_claude] {
+	run_async([this, alive, setup, ctx, id] {
+		std::string error;
+		const bool installed = setup->integration(ctx, setup->mcp_servers(ctx, error)).installed;
+		post_ui([this, alive, id, installed] {
 			const auto a = alive.lock();
-			if (!a || !*a || !has_claude) return;
-			panels::IntegrationState s = panels::load_integration_state();
-			s.offered = true;
-			panels::save_integration_state(s);
-			app_.toast().show(Toast::Kind::Info, "Show the Claude Code sessions of your terminals that end or wait for you in the sidebar (Live Bots)?", "Install",
-				[this] { install_integration(); }, 15.0);
+			if (!a || !*a || engine::Registry::get().default_id() != id || offered({}, id)) return;
+			mark_offered({}, id);
+			if (installed) return;
+			app_.toast().show(Toast::Kind::Info,
+				std::format("Give {} Odin's tools (review, status, questions, the bots)? Odin's MCP server is added through its own CLI.", engine_name(id)),
+				"Install", [this, id] { install_integration(id); }, 15.0);
 		});
 	});
 }

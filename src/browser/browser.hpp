@@ -35,7 +35,7 @@
 #include <string>
 #include <vector>
 
-namespace ed::claude {
+namespace ed::session {
 class AgentView;
 }
 
@@ -167,13 +167,13 @@ private:
 	void picked(const TabPtr& tab, int backend_node);
 	void deliver_pick(const TabPtr& tab, PickedElement element);
 	std::vector<std::string> source_roots(const Tab& tab) const;
-	claude::AgentView* session_view(const Tab& tab) const;
+	session::AgentView* session_view(const Tab& tab) const;
 
 	// console / network / the session strip
 	void add_console(const TabPtr& tab, ConsoleEntry entry);
 	void map_source(const TabPtr& tab, size_t index);
 	void update_strips();
-	void update_strip(claude::AgentView& view, const std::string& session);
+	void update_strip(session::AgentView& view, const std::string& session);
 	void send_errors(const TabPtr& tab);
 	std::string errors_text(const Tab& tab) const;
 

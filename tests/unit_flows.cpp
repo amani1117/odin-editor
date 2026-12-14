@@ -4,15 +4,17 @@
 // orchestrator for real: delegations through the MCP tool to fake engines (a Claude-shaped caller,
 // a Codex-shaped ACP callee, tests/fakes/fake_flow_agent.py), a flow with a review loop, and a fan-out
 // in git worktrees of a temporary repository (merged back without touching the user's own changes).
-#include "claude/agent_protocol.hpp"
+#include "session/agent_protocol.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
 #include "engine/acp_protocol.hpp"
+#include "engine/engine_setup.hpp"
 #include "flow/flow_model.hpp"
 #include "flow/flow_yaml.hpp"
 #include "flow/orchestrator.hpp"
 #include "flow/worktrees.hpp"
 #include "mcp/mcp_server.hpp"
+#include "team/claude_config.hpp"
 #include "team/teammate.hpp"
 
 #include <chrono>
@@ -375,9 +377,18 @@ void test_package() {
 	files::write(dir / "CLAUDE.md", "# Rules\nUse tabs.\n");
 	files::write(dir / "AGENTS.md", "x");
 	std::string source;
-	CHECK(project_rules(dir / "sub", "claude", source).empty());
 	const std::string rules = project_rules(dir / "sub", "codex", source);
 	CHECK(rules.find("Use tabs.") != std::string::npos && rules.find("AGENTS.md") != std::string::npos && source.ends_with("CLAUDE.md"));
+	// each engine gets only what it does not read itself (its profile's instructions_files): Claude Code the AGENTS.md
+	const std::string to_claude = project_rules(dir / "sub", "claude", source);
+	CHECK(to_claude.starts_with("x") && source.ends_with("AGENTS.md") && to_claude.find("CLAUDE.md in") != std::string::npos);
+	// unless its own file has it already (@-imported, or the same text)
+	files::write(dir / "CLAUDE.md", "# Rules\n@AGENTS.md\n");
+	CHECK(project_rules(dir / "sub", "claude", source).empty());
+	// Antigravity reads AGENTS.md and GEMINI.md itself: CLAUDE.md carried
+	CHECK(project_rules(dir / "sub", "agy", source).find("@AGENTS.md") != std::string::npos && source.ends_with("CLAUDE.md"));
+	fs::remove(dir / "CLAUDE.md", ec);
+	CHECK(project_rules(dir / "sub", "codex", source).empty()); // only its own AGENTS.md left
 	fs::remove_all(dir, ec);
 	// the delegation prompt has the contract and the user's words
 	Handoff h;
@@ -514,7 +525,7 @@ void test_done_signals() {
 	s.stopped_by_user = true;
 	CHECK(judge_turn(s).phase == StepPhase::Stopped);
 	// the conversation model gives the stop reason of both shapes
-	claude::Conversation c;
+	session::Conversation c;
 	c.apply_line(R"({"type":"result","subtype":"success","is_error":false,"stop_reason":"max_tokens","usage":{}})");
 	CHECK(c.last_turn().stop_reason == "max_tokens");
 }
@@ -523,6 +534,11 @@ void test_models() {
 	const std::vector<ModelOption> codex = { { "gpt-5", "GPT-5", "" }, { "astra", "Astra", "" }, { "gpt-5-mini", "GPT-5 mini", "" } };
 	std::string err;
 	CHECK(resolve_model("Astra", codex, err) == "astra" && err.empty());
+	// the models probe runs the engine asked: Claude stays Claude when the default is another engine
+	// (a session's "" engine is the DEFAULT one, not Claude)
+	CHECK(models_engine("claude", "codex") == "claude");
+	CHECK(models_engine("", "codex") == "codex");
+	CHECK(models_engine("gemini", "claude") == "gemini");
 	CHECK(resolve_model("ASTRA", codex, err) == "astra");
 	CHECK(resolve_model("gpt-5", codex, err) == "gpt-5"); // exact wins over the word in gpt-5-mini
 	CHECK(resolve_model("nova", codex, err).empty() && err.find("not available") != std::string::npos && err.find("astra (Astra)") == std::string::npos &&
@@ -850,7 +866,7 @@ struct Proc {
 	bool exited = false;
 	bool acp = false;
 	engine::acp::Client client;
-	claude::Conversation chat;
+	session::Conversation chat;
 	LaunchRequest request;
 	std::function<void(LaunchResult)> done;
 	bool reminded = false, finished = false, turn_ended = false;
@@ -867,6 +883,9 @@ struct ProcessHost : Host {
 	int64_t clock = 5000;
 	int choose_pick = 0;
 	std::vector<std::string> events;
+	// the bots' skills on their engines (the editor's: Team::skills_handoff); none by default
+	std::function<std::string(const std::string& teammate, const std::string& engine)> skills_of;
+	std::string skills(const std::string& teammate, const std::string& engine) override { return skills_of ? skills_of(teammate, engine) : std::string(); }
 	std::string launch(const LaunchRequest& r, std::function<void(const std::string&)>, std::function<void(LaunchResult)> done) override {
 		// a later round: the same process, a new turn
 		if (!r.resume.empty() && by_key.count(r.resume)) {
@@ -934,7 +953,7 @@ struct ProcessHost : Host {
 			p.client.prompt(text, {}, out);
 			for (const auto& s : out.send) p.process->write(s);
 		} else {
-			p.process->write(claude::user_message_line(text) + "\n");
+			p.process->write(session::user_message_line(text) + "\n");
 		}
 	}
 	void cancel(const std::string& node) override {
@@ -988,8 +1007,8 @@ struct ProcessHost : Host {
 			std::string report;
 			for (size_t i = p->chat.size(); i-- > 0;) {
 				const auto& b = p->chat.blocks()[i];
-				if (b.kind == claude::Block::Kind::User) break;
-				if (b.kind == claude::Block::Kind::Text && b.agent.empty()) report = b.text + (report.empty() ? "" : "\n" + report);
+				if (b.kind == session::Block::Kind::User) break;
+				if (b.kind == session::Block::Kind::Text && b.agent.empty()) report = b.text + (report.empty() ? "" : "\n" + report);
 			}
 			if (v.phase == StepPhase::Done && status_word(report).empty() && !p->reminded) {
 				p->reminded = true;
@@ -1336,26 +1355,26 @@ steps:
 
 } // namespace
 
-// A delegated session's prompts in its caller's chat (claude::sync_forwarded): each pending one gets
+// A delegated session's prompts in its caller's chat (session::sync_forwarded): each pending one gets
 // a card once, speaking as the teammate inside its bubble (the delegation's task id); not counted as
 // the caller's own (the inbox / status bar count the callee's); answered there or here, both follow;
 // the delegation over: what still waits expires. Plus the edit preview and the engine · model chip.
 void test_prompt_routing() {
-	claude::Conversation callee, caller;
+	session::Conversation callee, caller;
 	auto ask = [&](const std::string& rid, const std::string& tool, const std::string& input) {
 		callee.apply(*Json::parse(std::format(R"({{"type":"control_request","request_id":"{}","request":{{"subtype":"can_use_tool","tool_name":"{}","input":{},"tool_use_id":"t-{}","acp_options":[{{"optionId":"a","kind":"allow_once"}},{{"optionId":"b","kind":"allow_always"}}]}}}})", rid, tool, input, rid)));
 	};
 	// the caller's bubble of the delegation (as flow_center's mirror makes it)
 	caller.apply(*Json::parse(R"({"type":"system","subtype":"task_started","task_id":"dlg-d1","tool_use_id":"toolu_1","description":"on Antigravity","subagent_type":"revi","is_backgrounded":true,"task_type":"local_agent"})"));
 	ask("acp-perm-7", "Bash", R"({"command":"ls -la"})");
-	claude::ForwardFace face{ "callee-1", "revi", "dlg-d1", "on Antigravity \xC2\xB7 gemini-3-flash" };
-	CHECK(claude::sync_forwarded(callee, caller, face));
-	CHECK(!claude::sync_forwarded(callee, caller, face)); // once
+	session::ForwardFace face{ "callee-1", "revi", "dlg-d1", "on Antigravity \xC2\xB7 gemini-3-flash" };
+	CHECK(session::sync_forwarded(callee, caller, face));
+	CHECK(!session::sync_forwarded(callee, caller, face)); // once
 	const int at = caller.forwarded_index("callee-1", "acp-perm-7");
 	CHECK(at >= 0);
 	if (at >= 0) {
-		const claude::Block& b = caller.blocks()[static_cast<size_t>(at)];
-		CHECK(b.kind == claude::Block::Kind::Approval && b.agent == "revi" && b.agent_id == "dlg-d1" && b.tool_name == "Bash" && b.tool_arg == "ls -la");
+		const session::Block& b = caller.blocks()[static_cast<size_t>(at)];
+		CHECK(b.kind == session::Block::Kind::Approval && b.agent == "revi" && b.agent_id == "dlg-d1" && b.tool_name == "Bash" && b.tool_arg == "ls -la");
 		CHECK(b.agent_task == "on Antigravity \xC2\xB7 gemini-3-flash" && b.acp_always && b.request_id != "acp-perm-7");
 	}
 	CHECK(caller.pending_approvals() == 0 && caller.pending_approvals(true) == 1 && callee.pending_approvals() == 1);
@@ -1365,31 +1384,31 @@ void test_prompt_routing() {
 	// answered in the callee (the inbox, its own tab, a rule): the card follows
 	const int own = callee.approval_index("acp-perm-7");
 	CHECK(own >= 0);
-	callee.block(static_cast<size_t>(own)).answer = claude::Block::Answer::Allowed;
-	CHECK(claude::sync_forwarded(callee, caller, face));
+	callee.block(static_cast<size_t>(own)).answer = session::Block::Answer::Allowed;
+	CHECK(session::sync_forwarded(callee, caller, face));
 	// (the turn's end moved the pending card to the chat's end: look it up again)
 	const int moved = caller.forwarded_index("callee-1", "acp-perm-7");
-	CHECK(moved >= 0 && caller.blocks()[static_cast<size_t>(moved)].answer == claude::Block::Answer::Allowed && caller.pending_approvals(true) == 0);
+	CHECK(moved >= 0 && caller.blocks()[static_cast<size_t>(moved)].answer == session::Block::Answer::Allowed && caller.pending_approvals(true) == 0);
 	// an answered prompt never shows up later; a new one does; the end expires it
 	ask("acp-perm-8", "Edit", R"({"file_path":"/p/a.py","old_string":"x = 1","new_string":"x = 2\ny = 3"})");
-	CHECK(claude::sync_forwarded(callee, caller, face) && caller.pending_approvals(true) == 1);
-	CHECK(claude::expire_forwarded(caller, "callee-1") && caller.pending_approvals(true) == 0);
-	CHECK(!claude::expire_forwarded(caller, "callee-1"));
+	CHECK(session::sync_forwarded(callee, caller, face) && caller.pending_approvals(true) == 1);
+	CHECK(session::expire_forwarded(caller, "callee-1") && caller.pending_approvals(true) == 0);
+	CHECK(!session::expire_forwarded(caller, "callee-1"));
 	// the edit's preview on its card
-	CHECK(claude::approval_diff("Edit", R"({"old_string":"x = 1","new_string":"x = 2\ny = 3"})") == "- x = 1\n+ x = 2\n+ y = 3");
-	CHECK(claude::approval_diff("Write", R"({"content":"a\nb\nc"})", 2) == "+ a\n+ b\n\xE2\x80\xA6 1 more lines");
-	CHECK(claude::approval_diff("Bash", R"({"command":"ls"})").empty());
+	CHECK(session::approval_diff("Edit", R"({"old_string":"x = 1","new_string":"x = 2\ny = 3"})") == "- x = 1\n+ x = 2\n+ y = 3");
+	CHECK(session::approval_diff("Write", R"({"content":"a\nb\nc"})", 2) == "+ a\n+ b\n\xE2\x80\xA6 1 more lines");
+	CHECK(session::approval_diff("Bash", R"({"command":"ls"})").empty());
 	// nested (A -> B -> C): C's prompt shown in B's chat, then from B's chat in A's: still C asking,
 	// "through B", inside B's bubble in A (A's delegation task id); answered at the top, it reaches C
 	{
-		claude::Conversation c_conv, b_conv, a_conv;
+		session::Conversation c_conv, b_conv, a_conv;
 		c_conv.apply(*Json::parse(R"({"type":"control_request","request_id":"acp-perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"sh test.sh"},"tool_use_id":"t-1"}})"));
-		CHECK(claude::sync_forwarded(c_conv, b_conv, claude::ForwardFace{ "c-key", "testa", "dlg-d3", "on Antigravity" }));
-		CHECK(claude::sync_forwarded(b_conv, a_conv, claude::ForwardFace{ "b-key", "fixo", "dlg-d2", "on Claude \xC2\xB7 haiku" }));
+		CHECK(session::sync_forwarded(c_conv, b_conv, session::ForwardFace{ "c-key", "testa", "dlg-d3", "on Antigravity" }));
+		CHECK(session::sync_forwarded(b_conv, a_conv, session::ForwardFace{ "b-key", "fixo", "dlg-d2", "on Claude \xC2\xB7 haiku" }));
 		const int top = a_conv.forwarded_index("b-key", b_conv.blocks().back().request_id);
 		CHECK(top >= 0);
 		if (top >= 0) {
-			const claude::Block& t = a_conv.blocks()[static_cast<size_t>(top)];
+			const session::Block& t = a_conv.blocks()[static_cast<size_t>(top)];
 			CHECK(t.agent == "testa" && t.agent_id == "dlg-d2" && t.agent_task == "on Antigravity \xC2\xB7 through fixo" && t.tool_arg == "sh test.sh");
 		}
 	}
@@ -1472,6 +1491,123 @@ void test_strip_and_cards() {
 	CHECK(card_text(r, CardWho{}).title == "Session");
 }
 
+
+// skills across engines: Claude Code's `deploy` and Antigravity's `lint` (a temporary home, read by each
+// engine's Setup as the editor reads them); `revisor` on agy relies on lint and deploy, `impl` on claude on
+// deploy. Maestro's roster lists each engine's skills and flags what a bot's engine lacks; a delegation tells
+// the bot its engine's skills (and what is not there), never another engine's.
+void test_skills_across_engines(const fs::path& dir) {
+	const fs::path home = dir / "skills-home";
+	std::error_code ec;
+	fs::create_directories(home / ".claude" / "skills" / "deploy", ec);
+	fs::create_directories(home / ".gemini" / "config" / "skills" / "lint", ec);
+	files::write(home / ".claude" / "skills" / "deploy" / "SKILL.md", "---\nname: deploy\ndescription: Deploys the app to prod\n---\nSteps.\n");
+	files::write(home / ".gemini" / "config" / "skills" / "lint" / "SKILL.md", "---\nname: lint\ndescription: Lints the code base\n---\nSteps.\n");
+	engine::SetupContext ctx;
+	ctx.home = home;
+	const std::vector<engine::EngineProfile> profiles = engine::builtin_profiles();
+	std::vector<team::EngineSkills> engines;
+	for (const char* id : { "claude", "agy" }) {
+		const engine::EngineProfile* p = engine::find_profile(profiles, id);
+		CHECK(p != nullptr);
+		if (!p) return;
+		if (auto found = engine::engine_skills(*engine::make_setup(*p), ctx)) engines.push_back(std::move(*found));
+	}
+	CHECK(engines.size() == 2);
+	const team::EngineSkills* claude = team::skills_of(engines, "claude");
+	const team::EngineSkills* agy = team::skills_of(engines, "agy");
+	CHECK(claude && claude->name == "Claude Code" && team::has_skill(*claude, "deploy") && !team::has_skill(*claude, "lint"));
+	CHECK(agy && agy->name == "Antigravity" && team::has_skill(*agy, "lint") && !team::has_skill(*agy, "deploy"));
+	if (!claude || !agy) return;
+	// the bots, as their agent files declare them
+	const auto revisor = team::parse_markdown("---\nname: revisor\ndescription: Reviews changes\nengine: agy\nskills: [lint, deploy]\n---\nReview.\n");
+	const auto impl = team::parse_markdown("---\nname: impl\ndescription: Implements features\nengine: claude\nskills:\n  - deploy\n---\nImplement.\n");
+	CHECK(revisor && impl);
+	if (!revisor || !impl) return;
+	std::vector<team::Teammate> roster = { team::builtin_team()[0], *revisor, *impl };
+	roster[1].scope = roster[2].scope = team::Scope::User;
+	// Maestro's roster: skills by engine, each bot's declared ones on its line
+	const std::string section = team::maestro_section(roster, claude->skills, {}, {}, engines);
+	const size_t by_engine = section.find("## Skills by engine"), on_claude = section.find("### Claude Code"), on_agy = section.find("### Antigravity");
+	CHECK(by_engine != std::string::npos && on_claude != std::string::npos && on_agy != std::string::npos && on_claude < on_agy);
+	CHECK(section.find("- deploy: Deploys the app to prod", on_claude) < on_agy);
+	CHECK(section.find("- lint: Lints the code base", on_agy) != std::string::npos && section.find("- lint:") > on_agy);
+	CHECK(section.find("[engine: agy, skills: lint, deploy (not on Antigravity)]") != std::string::npos);
+	CHECK(section.find("[engine: claude, skills: deploy]") != std::string::npos);
+	if (const size_t from = section.find("### The user's own"), to = section.find("## Delegating"); from != std::string::npos && to != std::string::npos && from < to)
+		std::printf("--- roster (skills) ---\n%s\n", section.substr(from, to - from).c_str());
+
+	const std::string py = python();
+	if (py.empty()) {
+		std::printf("(no python: the delegations are not run)\n");
+		return;
+	}
+	const fs::path cwd = dir / "skills-work";
+	fs::create_directories(cwd, ec);
+	fs::create_directories(dir / "skills-state", ec);
+	ProcessHost host;
+	host.py = py;
+	host.state = dir / "skills-state";
+	host.log = dir / "skills.log";
+	host.worktrees = dir / "skills-worktrees";
+	host.skills_of = [&](const std::string& id, const std::string& engine) {
+		const team::Teammate* bot = team::match_agent(roster, id);
+		const team::EngineSkills* on = team::skills_of(engines, engine);
+		return bot && on ? team::skills_handoff(*bot, *on, engine != "claude") : std::string();
+	};
+	Orchestrator o(host, dir / "skills-graphs");
+	auto delegate = [&](const std::string& teammate, const std::string& engine, const std::string& task) {
+		DelegateArgs a;
+		a.caller = "maestro-session";
+		a.teammate = teammate;
+		a.engine = engine;
+		a.engine_name = engine == "agy" ? "Antigravity" : "Claude Code";
+		a.task = task;
+		a.cwd = files::generic(cwd);
+		std::string error;
+		const std::string id = o.delegate(a, error);
+		CHECK(!id.empty());
+		host.wait_until([&] { return o.delegation(id) && o.delegation(id)->done; });
+		CHECK(o.delegation(id) && o.delegation(id)->outcome.state == NodeState::Done);
+	};
+	delegate("revisor", "agy", "Review the change [say:reviewed] [status:READY]");
+	delegate("impl", "claude", "Implement the feature [say:implemented] [status:READY]");
+	// what each fake received (FAKE_FLOW_LOG: one JSON line per prompt)
+	std::string to_revisor, to_impl, mode_revisor;
+	const std::string log = read(host.log);
+	for (size_t at = 0; at < log.size();) {
+		size_t end = log.find('\n', at);
+		if (end == std::string::npos) end = log.size();
+		const auto j = Json::parse(std::string_view(log).substr(at, end - at));
+		at = end + 1;
+		if (!j) continue;
+		const std::string prompt = (*j)["prompt"].as_string();
+		if (prompt.find("Review the change") != std::string::npos) {
+			to_revisor = prompt;
+			mode_revisor = (*j)["mode"].as_string();
+		}
+		if (prompt.find("Implement the feature") != std::string::npos) to_impl = prompt;
+	}
+	CHECK(mode_revisor == "acp");
+	CHECK(to_revisor.find("Skills available to you on Antigravity:\n- lint: Lints the code base\n") != std::string::npos);
+	CHECK(to_revisor.find("Not available to you on Antigravity: deploy.") != std::string::npos);
+	CHECK(to_revisor.find("Deploys the app") == std::string::npos);
+	// before the report contract (the last part of the handoff)
+	CHECK(to_revisor.find("## Your skills on Antigravity") < to_revisor.find("STATUS:"));
+	CHECK(to_impl.find("Skills available to you on Claude Code:\n- deploy: Deploys the app to prod\n") != std::string::npos);
+	CHECK(to_impl.find("lint") == std::string::npos && to_impl.find("Not available") == std::string::npos);
+	if (const size_t from = to_revisor.find("## Your skills"); from != std::string::npos)
+		std::printf("--- handoff to revisor (skills) ---\n%s\n", to_revisor.substr(from, 400).c_str());
+	// a flow step's package carries them the same way
+	PackageInput in;
+	in.flow_name = "review";
+	in.step_id = "review";
+	in.task = "Review it";
+	in.skills = host.skills_of("revisor", "agy");
+	const std::string package = build_package(in);
+	CHECK(package.find("Skills available to you on Antigravity") != std::string::npos && package.find("Skills available") < package.find("STATUS"));
+}
+
 int main() {
 	const fs::path dir = fs::temp_directory_path() / "odin_flow_tests";
 	std::error_code error;
@@ -1490,6 +1626,7 @@ int main() {
 	test_orchestrator_script(dir);
 	test_keepalive();
 	test_processes(dir);
+	test_skills_across_engines(dir);
 	fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

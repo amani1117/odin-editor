@@ -33,7 +33,7 @@ public:
 	void open(int section = -1);
 	static constexpr int kShortcutsSection = 3;
 	static constexpr int kAiSection = 6;
-	static constexpr int kClaudeSection = 7; // Claude Code: its plugin, the approval rules
+	static constexpr int kClaudeSection = 7; // Sessions: engine integrations, the approval rules (the id keeps its old name)
 	static constexpr int kSidebarSection = 9;  // the sidebar's panels: shown / hidden, their order
 	static constexpr int kPrivacySection = 11;
 	static constexpr int kAccountSection = 12; // Odin account (docs/cloud.md)
@@ -44,7 +44,7 @@ private:
 		kThemeApply, kThemeCancel, kFontBrowse, kFontDefault, kLigatures, kSize, kScale, kContrast,
 		kKeymap, kMaxFile, kMaxIndex, kBasesSave, kClaudeExplorer, kClaudePanel, kClaudeInstall, kClaudeUninstall, kKeepAwake, kStallMinutes, kAutoResume, kRuleRemove,
 		kPanelAdd, kPanelRemove, kPanelSave, kOpenFile,
-		kAiDefault, kAiRefresh, kAiEdit, kAiSave,
+		kAiDefault, kAiRefresh, kAiEdit, kAiSave, kAiSetup,
 		kRemoteSsh, kRemoteArgs, kRemoteDir, kRemoteKeep, kRemoteForward, kRemoteMaster, kRemoteCli, kRemoteForget, kRemoteClear,
 		kPrivacySend, kPrivacyFolder, kPrivacyLast, kPrivacyReport,
 		kAcctGoogle, kAcctGithub, kAcctSignIn, kAcctCreate, kAcctLink, kAcctPasteGo, kAcctCancel, kAcctSignOut, kAcctRefresh, kAcctTeam,

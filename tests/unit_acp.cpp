@@ -3,9 +3,9 @@
 // permission request answered (and a rule answering one), cancel, resuming (session/load,
 // session/resume, an agent that cannot), the client's file writes; what the editor's
 // conversation model and AI CHANGES make of the lines. And Kiro's files (src/engine/kiro_model).
-#include "claude/agent_protocol.hpp"
-#include "claude/ai_changes.hpp"
-#include "claude/approval_rules.hpp"
+#include "session/agent_protocol.hpp"
+#include "session/ai_changes.hpp"
+#include "session/approval_rules.hpp"
 #include "engine/acp_protocol.hpp"
 #include "engine/kiro_model.hpp"
 
@@ -69,7 +69,7 @@ std::string result(int id, Json r) { return Json::object({ { "jsonrpc", "2.0" },
 // the client plus what the UI and the transcript got
 struct Harness {
 	Client client;
-	claude::Conversation chat;
+	session::Conversation chat;
 	std::vector<std::string> transcript;
 	std::vector<engine::Event> events;
 	std::map<std::string, std::string> files;
@@ -180,7 +180,7 @@ void test_turn() {
 	const int at = h.chat.approval_index(rid);
 	CHECK(at >= 0);
 	if (at >= 0) {
-		const claude::Block& b = h.chat.blocks()[static_cast<size_t>(at)];
+		const session::Block& b = h.chat.blocks()[static_cast<size_t>(at)];
 		CHECK(b.tool_name == "Edit" && b.input_json.find("/proj/main.go") != std::string::npos && !b.suggestions_json.empty());
 	}
 	Out answer;
@@ -198,16 +198,16 @@ void test_turn() {
 	// what the chat shows
 	int thinking = 0, texts = 0, edits = 0, bashes = 0, plans = 0, results = 0;
 	std::string text;
-	for (const claude::Block& b : h.chat.blocks()) {
-		if (b.kind == claude::Block::Kind::Thinking) ++thinking;
-		if (b.kind == claude::Block::Kind::Text) {
+	for (const session::Block& b : h.chat.blocks()) {
+		if (b.kind == session::Block::Kind::Thinking) ++thinking;
+		if (b.kind == session::Block::Kind::Text) {
 			++texts;
 			text += b.text + "|";
 		}
-		if (b.kind == claude::Block::Kind::Tool && b.tool_name == "Edit") edits += b.state == claude::Block::State::Done;
-		if (b.kind == claude::Block::Kind::Tool && b.tool_name == "Bash") bashes += b.state == claude::Block::State::Done && b.result.find("ok  proj") != std::string::npos;
-		if (b.kind == claude::Block::Kind::Tool && b.tool_name == "TodoWrite") ++plans;
-		if (b.kind == claude::Block::Kind::Result) ++results;
+		if (b.kind == session::Block::Kind::Tool && b.tool_name == "Edit") edits += b.state == session::Block::State::Done;
+		if (b.kind == session::Block::Kind::Tool && b.tool_name == "Bash") bashes += b.state == session::Block::State::Done && b.result.find("ok  proj") != std::string::npos;
+		if (b.kind == session::Block::Kind::Tool && b.tool_name == "TodoWrite") ++plans;
+		if (b.kind == session::Block::Kind::Result) ++results;
 	}
 	CHECK(thinking == 1 && texts == 2 && text == "Hello|Done.|");
 	CHECK(edits == 1 && bashes == 1 && plans == 1 && results == 1);
@@ -217,28 +217,28 @@ void test_turn() {
 	bool deltas = false;
 	for (const std::string& l : h.transcript) deltas = deltas || l.find("stream_event") != std::string::npos;
 	CHECK(!deltas && h.transcript.size() >= 8);
-	claude::AiChangeLog changes;
+	session::AiChangeLog changes;
 	for (const std::string& l : h.transcript) changes.apply_line(l);
 	CHECK(changes.files().size() == 1);
 	if (!changes.files().empty()) {
-		const claude::AiFile& f = changes.files()[0];
+		const session::AiFile& f = changes.files()[0];
 		CHECK(f.path == "/proj/main.go" && f.added == 1 && f.removed == 1);
 		CHECK(!f.steps.empty() && !f.steps[0].hunks.empty() && f.steps[0].hunks[0].old_start == 4);
 	}
 	CHECK(changes.ran_commands());
 	// the transcript read back makes the same chat
-	claude::Conversation again;
+	session::Conversation again;
 	for (const std::string& l : h.transcript) again.apply_line(l);
 	int user = 0, again_texts = 0;
-	for (const claude::Block& b : again.blocks()) {
-		user += b.kind == claude::Block::Kind::User && b.text == "Fix main";
-		again_texts += b.kind == claude::Block::Kind::Text;
+	for (const session::Block& b : again.blocks()) {
+		user += b.kind == session::Block::Kind::User && b.text == "Fix main";
+		again_texts += b.kind == session::Block::Kind::Text;
 	}
 	CHECK(user == 1 && again_texts == 2 && again.info().session_id == "s-1");
 
 	// a resumed session's agent numbers its calls again (t1...): new steps, not the old ones
 	{
-		claude::Conversation resumed;
+		session::Conversation resumed;
 		for (const std::string& l : h.transcript) resumed.apply_line(l);
 		Client next;
 		next.now_iso = [] { return std::string("2026-11-29T11:00:00.000Z"); };
@@ -256,20 +256,20 @@ void test_turn() {
 		feed2(result(1, Json::object()));
 		feed2(update("s-1", *Json::parse(R"({"sessionUpdate":"tool_call","toolCallId":"t1","title":"Edit again","kind":"edit","status":"completed","content":[{"type":"diff","path":"/proj/b.go","oldText":"a","newText":"b"}]})")));
 		int edit_blocks = 0;
-		for (const claude::Block& b : resumed.blocks()) edit_blocks += b.kind == claude::Block::Kind::Tool && b.tool_name == "Edit";
+		for (const session::Block& b : resumed.blocks()) edit_blocks += b.kind == session::Block::Kind::Tool && b.tool_name == "Edit";
 		CHECK(edit_blocks == 2);
 	}
 
 	// a rule answers a mapped prompt the way it answers Claude's
-	claude::ApprovalRule rule;
+	session::ApprovalRule rule;
 	rule.tool = "Bash";
 	rule.spec = "go test:*";
-	claude::ApprovalAsk q{ "Bash", engine::acp::map_tool(*Json::parse(R"({"kind":"execute","rawInput":{"command":"go test ./svc/..."}})")).input, "/proj", "" };
-	CHECK(claude::decide({ rule }, q) == claude::ApprovalRule::Decision::Allow);
-	claude::ApprovalAsk danger{ "Bash", engine::acp::map_tool(*Json::parse(R"({"kind":"execute","rawInput":{"command":"git push --force"}})")).input, "/proj", "" };
-	claude::ApprovalRule all;
+	session::ApprovalAsk q{ "Bash", engine::acp::map_tool(*Json::parse(R"({"kind":"execute","rawInput":{"command":"go test ./svc/..."}})")).input, "/proj", "" };
+	CHECK(session::decide({ rule }, q) == session::ApprovalRule::Decision::Allow);
+	session::ApprovalAsk danger{ "Bash", engine::acp::map_tool(*Json::parse(R"({"kind":"execute","rawInput":{"command":"git push --force"}})")).input, "/proj", "" };
+	session::ApprovalRule all;
 	all.tool = "Bash";
-	CHECK(!claude::decide({ all }, danger).has_value());
+	CHECK(!session::decide({ all }, danger).has_value());
 
 	// cancel: a pending question gets "cancelled", the agent session/cancel
 	Out p2;
@@ -321,7 +321,7 @@ void test_resume() {
 		h.feed(result(1, Json::object()));
 		CHECK(h.client.ready() && h.client.session_id() == "old-1" && h.client.acp_session_id() == "old-1");
 		int texts = 0;
-		for (const auto& b : h.chat.blocks()) texts += b.kind == claude::Block::Kind::Text;
+		for (const auto& b : h.chat.blocks()) texts += b.kind == session::Block::Kind::Text;
 		CHECK(texts == 0 && h.transcript.empty());
 	}
 	// session/resume preferred when offered
@@ -374,7 +374,7 @@ void test_client_fs() {
 	auto w = h.feed(R"({"jsonrpc":"2.0","id":6,"method":"fs/write_text_file","params":{"sessionId":"s","path":"/proj/a.txt","content":"one\nTWO\nthree\n"}})");
 	CHECK(sent(w).size() == 1 && !sent(w)[0].has("error"));
 	h.feed(update("s", *Json::parse(R"({"sessionUpdate":"tool_call_update","toolCallId":"w","status":"completed"})")));
-	claude::AiChangeLog changes;
+	session::AiChangeLog changes;
 	for (const std::string& l : h.transcript) changes.apply_line(l);
 	CHECK(changes.files().size() == 1 && changes.files()[0].added == 1 && changes.files()[0].has_before);
 	// outside the session's folder: refused

@@ -1,20 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  "AI: New Session..." (src/claude/folder_picker.cpp): the engine and where the new session runs.
-  The engine: a segmented control (the default one, [ai] engine, picked first), what is found of it
-  under it. Recent repositories and worktrees first (the current file's first); Browse... for any folder.
-  Up / Down move, Tab the next engine, Enter starts the session there, Esc closes.
+  "AI: New Session..." (src/session/folder_picker.cpp): where the new session runs. It runs on the
+  default engine ([ai] engine, Settings › AI), shown with what is found of it (no choice here).
+  Recent repositories and worktrees first (the current file's first); Browse... for any folder.
+  Up / Down move, Enter starts the session there, Esc closes.
 -->
 <VBox Spacing="8" Slot.Padding="12,8,12,10">
 	<HBox Spacing="8">
-		<Label Class="dim" Slot.VAlign="Center">Engine</Label>
-		<Border Class="segmented" Padding="2" Slot.VAlign="Center">
-			<HBox Name="folder.engines" Spacing="2"/>
-		</Border>
-		<Spacer Slot.Fill="1"/>
-		<Button Name="folder.engine.settings" Style="Flat" Tooltip="Settings › AI: the default engine, commands, install and login">Engines…</Button>
+		<Label Class="dim" Slot.VAlign="Center">Runs on</Label>
+		<Label Name="folder.engine.status" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"> </Label>
+		<Button Name="folder.engine.settings" Style="Flat" Tooltip="Settings › AI: the default engine every new session runs on">Change default…</Button>
 	</HBox>
-	<Label Name="folder.engine.status" Class="dim" FontSize="11" Wrap="true"> </Label>
 	<HBox Spacing="6">
 		<TextInput Name="folder.filter" Placeholder="Filter folders..." Slot.Fill="1"/>
 		<Button Name="folder.browse" Style="Flat" Tooltip="Pick any folder">Browse…</Button>
@@ -22,5 +18,5 @@
 	</HBox>
 	<ListView Name="folder.list" Slot.Fill="1" MinHeight="160"/>
 	<Label Name="folder.path" Class="dim" FontSize="11" Wrap="true">—</Label>
-	<Label Class="dim" FontSize="11">↑↓ move · Tab next engine · Enter start the session there · Esc close</Label>
+	<Label Class="dim" FontSize="11">↑↓ move · Enter start the session there · Esc close</Label>
 </VBox>

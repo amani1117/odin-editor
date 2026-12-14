@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Claude Code sessions (sidebar page 4). Filled by src/claude/claude_sessions.cpp:
+  AI sessions (sidebar page 4), of every engine. Filled by src/session/sessions.cpp:
   claude.list holds one row per session; a click opens it as an agent tab
   (ui/panels/claude_agent.xml): the conversation, approvals, the changed files.
 -->
 <VBox Spacing="6">
 	<HBox Slot.Padding="14,8,10,2" Spacing="4">
 		<Spacer Slot.Fill="1"/>
-		<Button Style="Flat" OnClicked="claude.resume_any" Tooltip="Resume a session of any project on this machine (Mod+Shift+R)">Resume Other Project's Session...</Button>
-		<Button Style="Primary" OnClicked="claude.new" Tooltip="A new session: choose the engine (Claude Code, Codex, Gemini…) and the folder">New</Button>
+		<Button Style="Flat" OnClicked="claude.resume_any" Tooltip="Switch to a session of any project and any engine on this machine (Mod+Shift+R)">Switch Session…</Button>
+		<Button Style="Primary" OnClicked="claude.new" Tooltip="A new session on the default engine: choose the folder (AI: Switch Engine…, Mod+Alt+E, changes the engine)">New</Button>
 		<Button Style="Flat" OnClicked="claude.refresh" Tooltip="Read the session history again"><Image Source="../icons/refresh.svg" TintText="true" Width="16" Height="16"/></Button>
 	</HBox>
 	<Label Name="claude.summary" Class="dim" Slot.Padding="14,0,14,4" Wrap="true">No session yet</Label>
@@ -17,7 +17,7 @@
 	</ScrollBox>
 	<WrapBox Spacing="4" Slot.Padding="10,4,10,10">
 		<Button OnClicked="claude.open" Tooltip="Open the selected session as a tab">Open</Button>
-		<Button Style="Flat" OnClicked="claude.terminal" Tooltip="Continue the selected session in a terminal (the TUI)">Terminal</Button>
+		<Button Name="claude.terminal.button" Style="Flat" OnClicked="claude.terminal" Tooltip="Continue the selected session in a terminal, in its engine's own CLI (claude --resume, codex resume...)">Terminal</Button>
 		<Button Style="Flat" OnClicked="claude.stop" Tooltip="Stop the selected session">Stop</Button>
 	</WrapBox>
 </VBox>

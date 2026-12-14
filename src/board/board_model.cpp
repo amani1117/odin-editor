@@ -1,11 +1,12 @@
 #include "board/board_model.hpp"
 
 #include "ci/ci_model.hpp"
-#include "claude/agent_protocol.hpp"
-#include "claude/builds.hpp"
-#include "claude/claude_model.hpp"
-#include "claude/usage_limit.hpp"
+#include "session/agent_protocol.hpp"
+#include "session/builds.hpp"
+#include "session/session_model.hpp"
+#include "session/usage_limit.hpp"
 #include "core/files.hpp"
+#include "engine/engine.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -272,7 +273,7 @@ void Extractor::begin_main(const Json& line, std::string text, int64_t when) {
 	t.session = session_;
 	t.transcript = transcript_;
 	std::string name, args;
-	if (claude::parse_command_tags(text, name, args)) text = "/" + name + (args.empty() ? "" : " " + args);
+	if (session::parse_command_tags(text, name, args)) text = "/" + name + (args.empty() ? "" : " " + args);
 	t.title = first_line(text);
 	if (t.title.empty()) t.title = "(empty prompt)";
 	t.prompt = cut(trim(text), kMaxPrompt);
@@ -307,9 +308,9 @@ size_t Extractor::link_sub(const std::string& agent_id, Agent& a) {
 }
 
 void Extractor::apply_note(const std::string& text, int64_t when) {
-	for (const claude::UserPiece& piece : claude::split_task_notifications(text)) {
+	for (const session::UserPiece& piece : session::split_task_notifications(text)) {
 		if (!piece.note) continue;
-		const claude::TaskNote& n = piece.task;
+		const session::TaskNote& n = piece.task;
 		Task* t = by_tool(n.tool_use_id);
 		if (!t && !n.task_id.empty()) {
 			for (Task& x : tasks_) {
@@ -351,7 +352,7 @@ void Extractor::tool_result(const Json& line, const Json& item, Agent* sub, int6
 		}
 	}
 	const Json& result = line["toolUseResult"];
-	if (claude::is_edit_tool(p.name)) {
+	if (session::is_edit_tool(p.name)) {
 		if (is_error || !result.is_object()) return;
 		std::string path = result["filePath"].as_string();
 		if (path.empty()) path = result["notebook_path"].as_string();
@@ -386,7 +387,7 @@ void Extractor::tool_result(const Json& line, const Json& item, Agent* sub, int6
 			}
 			return;
 		}
-		const int exit = claude::exit_code_of(text);
+		const int exit = session::exit_code_of(text);
 		if (has_git(command, "commit") && !is_error) {
 			Commit c;
 			if (parse_commit_line(text, c)) {
@@ -401,7 +402,7 @@ void Extractor::tool_result(const Json& line, const Json& item, Agent* sub, int6
 		const bool starts = ci::trigger_of(command, cwd).kind != ci::Trigger::Kind::None;
 		if (starts || ci::link_of(command, p.description, cwd).found) {
 			Pipeline pl;
-			pl.command = claude::short_command(command, 80);
+			pl.command = session::short_command(command, 80);
 			pl.url = pipeline_url(text);
 			pl.starts = starts;
 			pl.failed = is_error;
@@ -416,17 +417,17 @@ void Extractor::tool_result(const Json& line, const Json& item, Agent* sub, int6
 			}
 		}
 		std::string build_cwd = cwd;
-		const std::string label = claude::match_build(command, claude::BuildLog::patterns(), build_cwd);
+		const std::string label = session::match_build(command, session::BuildLog::patterns(), build_cwd);
 		if (!label.empty() && task.checks.size() < 60) {
 			Check c;
-			c.label = claude::short_command(label, 80);
+			c.label = session::short_command(label, 80);
 			c.test = is_test_label(label);
 			c.exit_code = exit;
-			const std::string clean = claude::strip_ansi(text);
-			switch (claude::judge(clean, is_error, exit)) {
-			case claude::Build::State::Passed: c.state = Check::State::Passed; break;
-			case claude::Build::State::Failed: c.state = Check::State::Failed; break;
-			case claude::Build::State::Stopped: c.state = Check::State::Stopped; break;
+			const std::string clean = session::strip_ansi(text);
+			switch (session::judge(clean, is_error, exit)) {
+			case session::Build::State::Passed: c.state = Check::State::Passed; break;
+			case session::Build::State::Failed: c.state = Check::State::Failed; break;
+			case session::Build::State::Stopped: c.state = Check::State::Stopped; break;
 			default: c.state = is_error ? Check::State::Failed : Check::State::Passed; break;
 			}
 			if (text.find("[Request interrupted") != std::string::npos || text.find("was interrupted") != std::string::npos) c.state = Check::State::Stopped;
@@ -450,7 +451,7 @@ void Extractor::tool_result(const Json& line, const Json& item, Agent* sub, int6
 		t->outcome = outcome_of_status(result["status"].as_string(), is_error);
 		if (text.find("[Request interrupted") != std::string::npos) t->outcome = Outcome::Stopped;
 		t->end = when;
-		const std::string report = claude::clean_agent_report(text);
+		const std::string report = session::clean_agent_report(text);
 		if (!report.empty()) t->summary = cut(report, kMaxSummary);
 		const int64_t total = static_cast<int64_t>(result["totalTokens"].as_number());
 		if (total > 0 && t->tokens() == 0) t->tokens_out = total;
@@ -464,7 +465,7 @@ void Extractor::apply(const Json& line, std::string_view raw, Agent* sub, const 
 	(void)raw;
 	const std::string& type = line["type"].as_string();
 	if (type != "user" && type != "assistant") return;
-	const int64_t when = claude::parse_iso_time(line["timestamp"].as_string());
+	const int64_t when = session::parse_iso_time(line["timestamp"].as_string());
 	if (!sub) {
 		if (line["isSidechain"].as_bool()) return; // an old transcript's subagent lines (their file says it all)
 		if (when > 0) last_ = when;
@@ -503,7 +504,7 @@ void Extractor::apply(const Json& line, std::string_view raw, Agent* sub, const 
 		if (text.find("<task-notification") != std::string::npos) {
 			apply_note(text, when);
 			std::string plain;
-			for (const claude::UserPiece& piece : claude::split_task_notifications(text)) {
+			for (const session::UserPiece& piece : session::split_task_notifications(text)) {
 				if (!piece.note) plain += (plain.empty() ? "" : "\n") + piece.text;
 			}
 			text = plain;
@@ -574,7 +575,7 @@ void Extractor::apply(const Json& line, std::string_view raw, Agent* sub, const 
 	const bool synthetic = message["model"].as_string() == "<synthetic>" || line["isApiErrorMessage"].as_bool() || !line["error"].as_string().empty();
 	const std::string said = text_of(content);
 	if (synthetic) {
-		if (line["error"].as_string() == "rate_limit" || claude::is_limit_text(said)) limited_[task] = true;
+		if (line["error"].as_string() == "rate_limit" || session::is_limit_text(said)) limited_[task] = true;
 		else if (!said.starts_with("No response requested")) errored_[task] = true;
 		if (sub && t.outcome == Outcome::Running) t.outcome = limited_[task] ? Outcome::Limit : Outcome::Failed;
 		return;
@@ -603,12 +604,12 @@ void Extractor::apply(const Json& line, std::string_view raw, Agent* sub, const 
 		if (name == "Bash") {
 			p.command = input["command"].as_string();
 			p.background = input["run_in_background"].as_bool();
-			const std::vector<std::string> dirs = claude::bash_dirs(p.command);
+			const std::vector<std::string> dirs = session::bash_dirs(p.command);
 			p.cwd = cwd_;
 			if (!dirs.empty() && fs::path(dirs.front()).is_absolute()) p.cwd = dirs.front();
 		}
 		(sub ? sub->tools : pending_)[id] = p;
-		add_step(task, name, claude::tool_label(name, input, t.cwd), when);
+		add_step(task, name, session::tool_label(name, input, t.cwd), when);
 		if (is_agent_tool(name) || (name == "Bash" && p.background)) {
 			Task s;
 			s.kind = is_agent_tool(name) ? Kind::Subagent : Kind::Background;
@@ -629,7 +630,7 @@ void Extractor::apply(const Json& line, std::string_view raw, Agent* sub, const 
 				s.background = input["run_in_background"].as_bool();
 			} else {
 				s.agent = t.agent;
-				s.title = !p.description.empty() ? first_line(p.description) : claude::short_command(p.command, 120);
+				s.title = !p.description.empty() ? first_line(p.description) : session::short_command(p.command, 120);
 				s.prompt = cut(p.command, kMaxPrompt);
 				s.background = true;
 			}
@@ -735,7 +736,7 @@ bool matches(const Task& t, const Filter& f, std::string_view engine) {
 			if (t.kind != Kind::Main) return false;
 		} else if (t.agent != f.agent) return false;
 	}
-	if (!f.engine.empty() && f.engine != engine) return false;
+	if (!f.engine.empty() && f.engine != engine::record_engine(std::string(engine))) return false;
 	if (f.outcome == 10) {
 		if (t.outcome != Outcome::Failed && t.outcome != Outcome::Stopped && t.outcome != Outcome::Limit) return false;
 	} else if (f.outcome >= 0 && static_cast<int>(t.outcome) != f.outcome) return false;

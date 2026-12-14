@@ -13,7 +13,7 @@
 #include "browser/resolver.hpp"
 #include "browser/viewport.hpp"
 #include "browser/websocket.hpp"
-#include "claude/attachments.hpp"
+#include "session/attachments.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
 #include "features/text_search.hpp"
@@ -1140,7 +1140,7 @@ void test_chrome_lifetime(const fs::path& dir) {
 		// the frames: the socket's thread pushes them, this thread takes and acknowledges them
 		FrameHooks hooks;
 		hooks.decode = [](std::string_view base64, Frame& out) {
-			auto bytes = claude::base64_decode(base64);
+			auto bytes = session::base64_decode(base64);
 			if (!bytes || bytes->size() < 4) return false;
 			out.w = 2;
 			out.h = 1;

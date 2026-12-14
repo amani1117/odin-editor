@@ -9,7 +9,7 @@
 
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
-#include "claude/session_workspace.hpp"
+#include "session/session_workspace.hpp"
 #include "core/files.hpp"
 #include "editor/document_manager.hpp"
 #include "editor/keymap.hpp"
@@ -148,7 +148,7 @@ void Session::restore(bool reopen) {
 			if (key == "keymap") {
 				app_.keymap().set_mode(value == "vim" ? KeymapMode::Vim : value == "emacs" ? KeymapMode::Emacs : KeymapMode::Default);
 			} else if ((key == "project" || key == "workspace" || key == "folder") && project.empty() && fs::exists(value, error) &&
-				!claude::is_session_workspace(value)) {
+				!session::is_session_workspace(value)) {
 				project = value;
 			}
 		}

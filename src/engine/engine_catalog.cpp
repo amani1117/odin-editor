@@ -38,6 +38,11 @@ std::vector<EngineProfile> builtin_profiles() {
 		p.install = "npm install -g @anthropic-ai/claude-code";
 		p.login = "claude  (then /login)";
 		p.docs = "https://docs.claude.com/en/docs/claude-code";
+		p.model_aliases = { { "fable", "Fable 5.2" }, { "opus", "Opus 5.5" }, { "sonnet", "Sonnet 5.5" }, { "haiku", "Haiku 5.5" } };
+		p.instructions_files = { "CLAUDE.md", ".claude/CLAUDE.md" };
+		p.native_subagents = true; // the Agent tool
+		p.lists_skills = true;
+		p.resume_args = { "claude", "--resume", "{id}" };
 		out.push_back(std::move(p));
 	}
 	{
@@ -60,6 +65,10 @@ std::vector<EngineProfile> builtin_profiles() {
 		p.credential_files = { ".codex/auth.json" };
 		p.credential_env = { "CODEX_API_KEY", "OPENAI_API_KEY" };
 		p.docs = "https://github.com/agentclientprotocol/codex-acp";
+		p.instructions_files = { "AGENTS.md" };
+		p.lists_skills = true;
+		// the adapter's session id is Codex's own thread id (its rollout in ~/.codex/sessions)
+		p.resume_args = { "codex", "resume", "{id}" };
 		p.builtin = true;
 		out.push_back(std::move(p));
 	}
@@ -76,7 +85,12 @@ std::vector<EngineProfile> builtin_profiles() {
 		p.install = "https://antigravity.google (installs the agy CLI)";
 		p.login = "agy  (sign in once in a terminal)";
 		p.docs = "https://antigravity.google";
+		p.instructions_files = { "GEMINI.md", "AGENTS.md" };
+		p.native_subagents = true;
+		p.lists_skills = true;
 		p.forget_session = { "agy", "conversations", "clean", "-y", "{session}" };
+		// the ACP session is one of its saved conversations
+		p.resume_args = { "agy", "--conversation", "{id}" };
 		// its custom agents (.agents/agents/<name>.md, ~/.gemini/config/agents): `agy acp --agent <name>`
 		// (session/new lists no agents among its modes or config options)
 		p.agent_args = { "--agent", "{agent}" };
@@ -95,6 +109,9 @@ std::vector<EngineProfile> builtin_profiles() {
 		p.login = "opencode auth login";
 		p.credential_files = { ".local/share/opencode/auth.json" };
 		p.docs = "https://opencode.ai/docs/acp";
+		p.instructions_files = { "AGENTS.md" };
+		p.native_subagents = true; // its subagents (the task tool)
+		p.resume_args = { "opencode", "--session", "{id}" };
 		p.agent_as_mode = true; // its agents are its ACP modes
 		p.builtin = true;
 		out.push_back(std::move(p));
@@ -110,6 +127,9 @@ std::vector<EngineProfile> builtin_profiles() {
 		p.install = "curl -fsSL https://cli.kiro.dev/install | bash";
 		p.login = "kiro-cli login";
 		p.docs = "https://kiro.dev/docs/cli/";
+		p.instructions_files = { ".kiro/steering/*" };
+		p.native_subagents = true;
+		p.resume_args = { "kiro-cli", "chat", "--resume-id", "{id}" };
 		p.builtin = true;
 		out.push_back(std::move(p));
 	}
@@ -130,6 +150,8 @@ std::vector<EngineProfile> builtin_profiles() {
 		p.credential_files = { ".gemini/oauth_creds.json" };
 		p.credential_env = { "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI" };
 		p.docs = "https://geminicli.com/docs/cli/acp-mode/";
+		p.instructions_files = { "GEMINI.md" };
+		// no resume_args: its --resume takes "latest" or a list index, not a session id
 		p.builtin = true;
 		out.push_back(std::move(p));
 	}
@@ -154,7 +176,8 @@ std::vector<EngineProfile> resolve_profiles(const std::vector<EngineOverride>& c
 		p.configured = true;
 		if (!o.name.empty()) p.name = o.name;
 		if (!o.model.empty()) p.model = o.model;
-		if (p.kind == EngineKind::Claude) continue; // Claude Code runs `claude`: only its name and model change
+		p.permission_mode = o.permission_mode;
+		// Claude Code too: its command (a wrapper), arguments and environment (ODIN_CLAUDE_CMD still wins)
 		if (!o.command.empty() && o.command != p.command) {
 			p.command = o.command;
 			// the user's command is the one: no adapter through npx behind it
@@ -207,6 +230,19 @@ bool apply_native_agent(const EngineProfile& p, const std::string& agent, std::v
 		return true;
 	}
 	return false;
+}
+
+void apply_profile_command(const EngineProfile& p, std::vector<std::string>& argv) {
+	if (argv.empty()) return;
+	if (!p.command.empty()) argv[0] = p.command;
+	argv.insert(argv.begin() + 1, p.args.begin(), p.args.end());
+}
+
+std::vector<std::string> resume_argv(const EngineProfile& p, const std::string& session_id) {
+	if (session_id.empty() || p.resume_args.empty()) return {};
+	std::vector<std::string> argv;
+	for (const std::string& a : p.resume_args) argv.push_back(a == "{id}" ? session_id : a);
+	return argv;
 }
 
 std::vector<std::string> launch_argv(const EngineProfile& p, const std::function<std::string(const std::string&)>& which) {

@@ -4,9 +4,9 @@
 
   Regions, by Name (src/ modules fill them):
     header        breadcrumb, quick switcher, status badges           main.c
-    sidebar.box   the sidebar's panels (TEAM, PLACES, FILE EXPLORER, AI SESSIONS, LIVE AGENTS, OUTLINE),
+    sidebar.box   the sidebar's panels (TEAM, PLACES, FILE EXPLORER, AI SESSIONS, LIVE BOTS, OUTLINE),
                   toggled with Mod+B                                   explorer.cpp
-    (Search, Git Studio, Debugger and Claude sessions are modals over the
+    (Search, Git Studio, Debugger and AI sessions are modals over the
      editor: core/modal_panel.cpp, ui/panels/search.xml...)
     toolbar       file chips, command palette, keymap mode, splits    main.c
     panes         two editor panes (pane0, pane1), each a TabView     documents.c
@@ -330,13 +330,13 @@
 				<Label Name="status.message" Class="muted" FontSize="12" Slot.Fill="1" Slot.VAlign="Center"/>
 				<Button Name="status.panels" Style="Flat" Class="t-amber" OnClicked="panels.next_attention" Visibility="Collapsed" Tooltip="Items waiting for you in the panels (next one)"/>
 				<Button Name="status.gitop" Style="Flat" Class="t-amber" OnClicked="git.resolve" Visibility="Collapsed" Tooltip="A merge / rebase / cherry-pick in progress: resolve its conflicts"/>
-				<Button Name="status.awake" Style="Flat" Class="t-amber" OnClicked="settings.open" Visibility="Collapsed" Tooltip="Keeping the computer awake while Claude works (the screen may still sleep) · Settings › Claude">☕</Button>
+				<Button Name="status.awake" Style="Flat" Class="t-amber" OnClicked="settings.open" Visibility="Collapsed" Tooltip="Keeping the computer awake while an AI session works (the screen may still sleep) · Settings › Sessions">☕</Button>
 				<Button Name="status.run" Style="Flat" OnClicked="run.show" Visibility="Collapsed" Tooltip="What runs (Mod+Alt+R)"/>
 				<Button Name="status.ci" Style="Flat" OnClicked="ci.show" Visibility="Collapsed" Tooltip="Pipelines watched · the last one's result (Mod+Alt+I)"/>
 				<Button Name="status.docker" Style="Flat" Class="t-cyan" OnClicked="containers.show" Visibility="Collapsed" Tooltip="Docker containers running · with a problem (Mod+Alt+D)"/>
 				<Button Name="status.background" Style="Flat" Class="t-cyan" OnClicked="background.show" Visibility="Collapsed" Tooltip="What runs in the background: shells, bots, builds, pipelines, Run, routines (Mod+Alt+G)"/>
-				<Button Name="status.builds" Style="Flat" OnClicked="builds.show" Visibility="Collapsed" Tooltip="Claude's builds and tests (Mod+Shift+B)"/>
-				<Label Name="status.claude" Class="t-violet" FontSize="12" Slot.VAlign="Center"/>
+				<Button Name="status.builds" Style="Flat" OnClicked="builds.show" Visibility="Collapsed" Tooltip="The agent's builds and tests (Mod+Shift+B)"/>
+				<Button Name="status.claude" Style="Flat" Class="t-violet" OnClicked="ai.engine" Tooltip="The AI sessions' state and the default engine: click to switch the engine new sessions run on (Mod+Alt+E)"/>
 				<Label Name="status.language" Class="muted" FontSize="12" Slot.VAlign="Center"/>
 				<Label Name="status.indent" Class="muted" FontSize="12" Slot.VAlign="Center"/>
 			</HBox>

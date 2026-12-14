@@ -1,6 +1,6 @@
 #include "board/board_index.hpp"
 
-#include "claude/session_index.hpp"
+#include "session/session_index.hpp"
 #include "core/files.hpp"
 #include "core/json.hpp"
 
@@ -59,10 +59,13 @@ struct BoardIndex::Reader {
 BoardIndex::BoardIndex(fs::path dir) : dir_(std::move(dir)) {}
 BoardIndex::~BoardIndex() = default;
 
-std::vector<fs::path> BoardIndex::project_folders(const fs::path& home) {
+std::vector<fs::path> BoardIndex::project_folders(const fs::path& home) { return history_folders(home / "projects"); }
+
+std::vector<fs::path> BoardIndex::history_folders(const fs::path& root) {
 	std::vector<fs::path> out;
+	if (root.empty()) return out;
 	std::error_code error;
-	for (fs::directory_iterator it(home / "projects", error), end; !error && it != end; it.increment(error)) {
+	for (fs::directory_iterator it(root, error), end; !error && it != end; it.increment(error)) {
 		std::error_code e;
 		if (it->is_directory(e)) out.push_back(it->path());
 	}
@@ -161,7 +164,7 @@ bool BoardIndex::read(Entry& entry, const fs::path& path, uintmax_t size, int64_
 	auto feed = [this](const fs::path& file, uintmax_t& offset, std::string& partial, uintmax_t to, const std::function<void(std::string_view)>& line) {
 		while (offset < to) {
 			const size_t want = static_cast<size_t>(std::min<uintmax_t>(kChunk, to - offset));
-			std::string chunk = claude::read_range(file, offset, want);
+			std::string chunk = session::read_range(file, offset, want);
 			if (chunk.empty()) break;
 			offset += chunk.size();
 			bytes_parsed_ += chunk.size();
@@ -231,7 +234,7 @@ size_t BoardIndex::update(const std::vector<fs::path>& folders, int64_t now, con
 			const uintmax_t size = it->file_size(e);
 			const fs::file_time_type time = it->last_write_time(e);
 			if (e) continue;
-			seen.push_back({ it->path(), size, static_cast<int64_t>(time.time_since_epoch().count()), claude::unix_seconds(time) });
+			seen.push_back({ it->path(), size, static_cast<int64_t>(time.time_since_epoch().count()), session::unix_seconds(time) });
 		}
 	}
 	std::map<std::string, Entry> known;

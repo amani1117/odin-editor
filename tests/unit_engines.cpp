@@ -1,11 +1,11 @@
 // The AI engines as data and the engine choice (src/engine/engine_catalog, engine_picker): the
 // built-in profiles and editor.toml's changes, the command a session runs (the npx fallback),
 // the permission-mode map, what is found on the machine; the handoff a session drafts for one
-// on another engine (src/claude/handoff); and a Codex-shaped ACP adapter (tests/fakes/
+// on another engine (src/session/handoff); and a Codex-shaped ACP adapter (tests/fakes/
 // fake_codex_acp.py, run with python when there is one) driven through the ACP client: its modes,
 // models, a command, an approved edit with its diff, the cost of the turn.
-#include "claude/agent_protocol.hpp"
-#include "claude/handoff.hpp"
+#include "session/agent_protocol.hpp"
+#include "session/handoff.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
 #include "engine/acp_protocol.hpp"
@@ -85,7 +85,7 @@ void test_profiles() {
 	o[1].has_args = true;
 	o[2].id = "nothing"; // no command and no built-in: left out
 	o[2].name = "Nothing";
-	o[3].id = "claude"; // only the name and the model change
+	o[3].id = "claude"; // its command (a wrapper) and model change too
 	o[3].command = "not-claude";
 	o[3].model = "sonnet";
 	o[4].id = "gemini";
@@ -96,7 +96,7 @@ void test_profiles() {
 	CHECK(!find_profile(r, "nothing"));
 	const EngineProfile* c2 = find_profile(r, "codex");
 	CHECK(c2 && c2->command == "/opt/codex-acp" && c2->fallback.empty() && c2->model == "fake-model-b" && c2->configured && c2->env.size() == 1);
-	CHECK(find_profile(r, "claude")->command == "claude" && find_profile(r, "claude")->model == "sonnet");
+	CHECK(find_profile(r, "claude")->command == "not-claude" && find_profile(r, "claude")->model == "sonnet");
 	CHECK(find_profile(r, "gemini")->args == std::vector<std::string>{ "--experimental-acp" } && find_profile(r, "gemini")->command == "gemini");
 
 	// the command a session runs
@@ -198,8 +198,8 @@ void test_picker() {
 	CHECK(EnginePicker::make({}, found, "claude").current() == nullptr);
 }
 
-claude::Block block(claude::Block::Kind kind, std::string text, std::string tool = {}, std::string arg = {}) {
-	claude::Block b;
+session::Block block(session::Block::Kind kind, std::string text, std::string tool = {}, std::string arg = {}) {
+	session::Block b;
 	b.kind = kind;
 	b.text = std::move(text);
 	b.tool_name = std::move(tool);
@@ -208,8 +208,8 @@ claude::Block block(claude::Block::Kind kind, std::string text, std::string tool
 }
 
 void test_handoff() {
-	using K = claude::Block::Kind;
-	std::vector<claude::Block> blocks = {
+	using K = session::Block::Kind;
+	std::vector<session::Block> blocks = {
 		block(K::User, "Add a health check endpoint to the service"),
 		block(K::Thinking, "secret reasoning"),
 		block(K::Text, "Looking at the router first."),
@@ -220,15 +220,15 @@ void test_handoff() {
 		block(K::Tool, "", "Edit", "src/router.go"),
 		block(K::Text, "The test is written; it fails on the status code."),
 	};
-	claude::Block report = block(K::Text, "A teammate's report");
+	session::Block report = block(K::Text, "A teammate's report");
 	report.agent = "reviewer";
 	blocks.push_back(report);
-	claude::HandoffInfo info;
+	session::HandoffInfo info;
 	info.from_engine = "Claude Code";
 	info.to_engine = "Codex";
 	info.title = "Health check";
 	info.cwd = "/work/service";
-	const std::string s = claude::handoff_summary(blocks, info);
+	const std::string s = session::handoff_summary(blocks, info);
 	CHECK(s.starts_with("I'm continuing a session I started in Claude Code in /work/service (\"Health check\")"));
 	CHECK(s.find("What I asked first:\n> Add a health check endpoint to the service") != std::string::npos);
 	CHECK(s.find("- Me: Now write a test for it") != std::string::npos);
@@ -239,14 +239,14 @@ void test_handoff() {
 	CHECK(s.find("go on from where Claude Code stopped") != std::string::npos);
 	// the files the caller knows win over the edits seen
 	info.files = { "a.txt" };
-	CHECK(claude::handoff_summary(blocks, info).find("Files changed so far: a.txt\n") != std::string::npos);
+	CHECK(session::handoff_summary(blocks, info).find("Files changed so far: a.txt\n") != std::string::npos);
 	// long conversations fit, cut on a character boundary
-	std::vector<claude::Block> big;
+	std::vector<session::Block> big;
 	for (int i = 0; i < 40; ++i) {
 		big.push_back(block(K::User, std::string(900, 'q') + " \xC3\xA9t\xC3\xA9"));
 		big.push_back(block(K::Text, std::string(2000, 'a') + " \xE2\x9C\x93"));
 	}
-	const std::string cut = claude::handoff_summary(big, info, 1500);
+	const std::string cut = session::handoff_summary(big, info, 1500);
 	CHECK(cut.size() <= 1500 && cut.find("What I asked first:") != std::string::npos);
 	bool valid = true; // no lone continuation byte at the end
 	if (!cut.empty()) {
@@ -257,7 +257,31 @@ void test_handoff() {
 		valid = cut.size() - (i - 1) == len;
 	}
 	CHECK(valid);
-	CHECK(claude::handoff_summary({}, claude::HandoffInfo{}).starts_with("I'm continuing a session I started in another engine."));
+	CHECK(session::handoff_summary({}, session::HandoffInfo{}).starts_with("I'm continuing a session I started in another engine."));
+	// the engine switcher's take-over: the WHOLE conversation, inline when it fits, else the file
+	info.files.clear();
+	const std::string whole = session::handoff_transcript(blocks, info);
+	CHECK(whole.find("## Me\n\nAdd a health check endpoint") != std::string::npos);
+	CHECK(whole.find("## Claude Code\n\nLooking at the router first.") != std::string::npos);
+	CHECK(whole.find("- Edit: src/router.go") != std::string::npos && whole.find("- Write: src/router_test.go") != std::string::npos);
+	CHECK(whole.find("### reviewer reported") != std::string::npos && whole.find("secret reasoning") == std::string::npos);
+	const std::string take = session::handoff_prompt(blocks, info, "/cfg/handoffs/x.md");
+	CHECK(take.starts_with("I switched this session from Claude Code to Codex."));
+	CHECK(take.find("<conversation>") != std::string::npos && take.find("Now write a test for it") != std::string::npos);
+	CHECK(take.find("/cfg/handoffs/x.md") == std::string::npos); // all inline: no file needed
+	const std::string long_take = session::handoff_prompt(big, info, "/cfg/handoffs/y.md", 20000);
+	CHECK(long_take.find("is in /cfg/handoffs/y.md: read it when you need") != std::string::npos);
+	CHECK(long_take.find("<latest_part_of_the_conversation>") != std::string::npos && long_take.size() < 40000);
+	// the in-place switch: sent unseen before the next message, hidden again when a transcript is read back
+	const std::string wrapped = session::handoff_wrap("Claude Code", "/cfg/handoffs/x.md", take) + "\n\n<instructions>\nbe brief\n</instructions>\n\nNow add a test";
+	const auto u = session::handoff_unwrap(wrapped);
+	CHECK(u.has_value());
+	CHECK(u && u->from == "Claude Code" && u->file == "/cfg/handoffs/x.md" && u->rest == "Now add a test");
+	CHECK(!session::handoff_unwrap("just a message").has_value());
+	session::Conversation back;
+	Json line = Json::object({ { "type", Json("user") }, { "message", Json::object({ { "role", Json("user") }, { "content", Json(wrapped) } }) } });
+	back.apply(line);
+	CHECK(back.size() == 2 && back.blocks()[0].kind == session::Block::Kind::Notice && back.blocks()[1].text == "Now add a test");
 }
 
 // a line-splitting pipe between the fake's reader threads and the test
@@ -305,7 +329,7 @@ void test_fake_codex(const fs::path& dir) {
 		if (!files::read(fs::path(p), text)) return std::nullopt;
 		return text;
 	};
-	claude::Conversation chat;
+	session::Conversation chat;
 	std::vector<std::string> transcript;
 	std::vector<engine::Event> events;
 	auto apply = [&](engine::acp::Out& out) {
@@ -373,12 +397,12 @@ void test_fake_codex(const fs::path& dir) {
 	// the chat: reasoning, the command as Bash, the edit as Edit, the plan, the answer
 	int thinking = 0, bash = 0, edit = 0, todo = 0;
 	std::string answer;
-	for (const claude::Block& b : chat.blocks()) {
-		if (b.kind == claude::Block::Kind::Thinking) ++thinking;
-		if (b.kind == claude::Block::Kind::Tool && b.tool_name == "Bash") ++bash;
-		if (b.kind == claude::Block::Kind::Tool && b.tool_name == "Edit") ++edit;
-		if (b.kind == claude::Block::Kind::Tool && b.tool_name == "TodoWrite") ++todo;
-		if (b.kind == claude::Block::Kind::Text) answer = b.text;
+	for (const session::Block& b : chat.blocks()) {
+		if (b.kind == session::Block::Kind::Thinking) ++thinking;
+		if (b.kind == session::Block::Kind::Tool && b.tool_name == "Bash") ++bash;
+		if (b.kind == session::Block::Kind::Tool && b.tool_name == "Edit") ++edit;
+		if (b.kind == session::Block::Kind::Tool && b.tool_name == "TodoWrite") ++todo;
+		if (b.kind == session::Block::Kind::Text) answer = b.text;
 	}
 	CHECK(thinking == 1 && bash == 1 && edit == 1 && todo >= 1);
 	CHECK(answer == "Added a second line to `notes.txt`.");
@@ -621,7 +645,11 @@ void test_persona(const fs::path& dir) {
 	write(repo / ".agents" / "agents" / "bare" / "agent.json", R"({"name": "bare-agent", "description": "Clean slate."})");
 	write(home / ".gemini" / "config" / "agents" / "writer.md", "no frontmatter\n");
 	write(home / ".gemini" / "config" / "agents" / "revisor.md", "---\nname: revisor\ndescription: global one\n---\n");
-	auto agy = team::native_agents("agy", home, { repo });
+	// Antigravity's folders (engine::Setup::agent_dirs says them: tests/unit_engine_setup.cpp checks each engine's)
+	const std::vector<team::AgentDir> agy_dirs = { { repo / ".agents" / "agents", "project", team::AgentFormat::MarkdownOrFolder, false },
+		{ home / ".gemini" / "config" / "agents", "global", team::AgentFormat::MarkdownOrFolder, true } };
+	write(home / ".gemini" / "config" / "agents" / "odin-revi.md", "---\nname: odin-revi\ndescription: published by Odin\n---\n");
+	auto agy = team::scan_agents("agy", agy_dirs);
 	CHECK(agy.size() == 3);
 	CHECK(agy.size() == 3 && agy[0].name == "bare-agent" && agy[0].description == "Clean slate.");
 	CHECK(agy.size() == 3 && agy[1].name == "revisor" && agy[1].scope == "project" && agy[1].description == "Reviews diffs.");
@@ -631,10 +659,19 @@ void test_persona(const fs::path& dir) {
 	write(home / ".kiro" / "agents" / "odin-revi.json", R"({"name": "odin-revi"})");
 	write(home / ".kiro" / "agents" / "ops.json", R"({"name": "ops", "description": "Runs ops"})");
 	write(home / ".claude" / "agents" / "impl.md", "---\nname: impl\ndescription: Implements\n---\nBuild it.\n");
-	CHECK(team::native_agents("opencode", home, {}).size() == 1 && team::native_agents("opencode", home, {})[0].name == "docs");
-	CHECK(team::native_agents("kiro", home, {}).size() == 1 && team::native_agents("kiro", home, {})[0].name == "ops");
-	CHECK(team::native_agents("claude", home, {}).size() == 1);
-	CHECK(team::native_agents("codex", home, { repo }).empty() && !team::has_native_agents("codex"));
+	const std::vector<team::AgentDir> opencode_dirs = { { home / ".config" / "opencode" / "agent", "global", team::AgentFormat::Markdown, true } };
+	const std::vector<team::AgentDir> kiro_dirs = { { home / ".kiro" / "agents", "global", team::AgentFormat::Kiro, true } };
+	const std::vector<team::AgentDir> claude_dirs = { { home / ".claude" / "agents", "global", team::AgentFormat::Markdown, false } };
+	CHECK(team::scan_agents("opencode", opencode_dirs).size() == 1 && team::scan_agents("opencode", opencode_dirs)[0].name == "docs");
+	CHECK(team::scan_agents("kiro", kiro_dirs).size() == 1 && team::scan_agents("kiro", kiro_dirs)[0].name == "ops");
+	CHECK(team::scan_agents("claude", claude_dirs).size() == 1);
+	CHECK(team::published_name("revi") == "odin-revi" && team::published_file("odin-revi.md") && !team::published_file("revi.md"));
+	// which engines can run one of their own agents: the profile says (agent arguments, agents as modes, Claude Code)
+	{
+		const std::vector<engine::EngineProfile> all = engine::builtin_profiles();
+		auto native = [&](const char* id) { return engine::runs_native_agents(*engine::find_profile(all, id)); };
+		CHECK(native("claude") && native("agy") && native("opencode") && native("kiro") && !native("codex") && !native("gemini"));
+	}
 
 	// the setting
 	CHECK(team::parse_persona("").kind == team::PersonaKind::Auto);
@@ -681,16 +718,37 @@ void test_persona(const fs::path& dir) {
 	p = team::plan_persona(impl, "claude", {}, impl.instructions);
 	CHECK(p.kind == team::PersonaPlan::Kind::Own && p.native == "impl");
 	revisor.persona = "native:impl";
-	p = team::plan_persona(revisor, "claude", team::native_agents("claude", home, {}), "");
+	p = team::plan_persona(revisor, "claude", team::scan_agents("claude", claude_dirs), "");
 	CHECK(p.kind == team::PersonaPlan::Kind::Native && p.native == "impl" && p.label == "persona: claude/impl");
 	// Kiro: the agent Odin published for the bot
 	revisor.persona.clear();
 	p = team::plan_persona(revisor, "kiro", {}, "", true);
 	CHECK(p.kind == team::PersonaPlan::Kind::Native && p.native == "odin-revisor");
-	// Maestro carries nothing to another engine unless asked
+	// Maestro on another engine: its prompt generated for that engine as the first turn's instructions
 	team::Teammate maestro = revisor;
 	maestro.orchestrator = true;
-	CHECK(team::plan_persona(maestro, "agy", agy, "x").kind == team::PersonaPlan::Kind::Own);
+	p = team::plan_persona(maestro, "codex", {}, "Lead the team.\n## Your team\nDelegate with the editor's `delegate` MCP tool");
+	CHECK(p.kind == team::PersonaPlan::Kind::Carried && p.carried.find("<instructions>\nLead the team.") == 0);
+	CHECK(p.carried.find("`delegate` MCP tool\n</instructions>\n") != std::string::npos && p.carried.find("<bot ") == std::string::npos);
+	CHECK(p.label.starts_with("carried from Odin's Revisor"));
+	CHECK(team::plan_persona(maestro, "agy", agy, "x").kind == team::PersonaPlan::Kind::Carried);
+	CHECK(team::plan_persona(maestro, "claude", {}, "x").kind == team::PersonaPlan::Kind::Own); // Claude Code: --agent maestro
+	CHECK(team::plan_persona(maestro, "kiro", {}, "x", true).native == "odin-revisor");     // Kiro: the agent Odin published
+	// an agent file of Kiro's is named as Kiro's
+	team::Teammate ops;
+	ops.id = ops.name = "ops";
+	ops.scope = team::Scope::User;
+	ops.file = home / ".kiro" / "agents" / "ops.json";
+	CHECK(team::definition_source(ops) == "Kiro ops.json" && team::plan_persona(ops, "codex", {}, "Run ops.").label == "carried from Kiro ops.json");
+	// an agent found in an engine's folders is named as that engine's (its discovery sets its origin)
+	team::Teammate writer;
+	writer.id = writer.name = "writer";
+	writer.scope = team::Scope::User;
+	writer.file = home / ".gemini" / "config" / "agents" / "writer.md";
+	writer.origin = "agy";
+	CHECK(team::agent_file_engine(writer) == "Antigravity" && team::definition_source(writer) == "Antigravity writer.md");
+	// Antigravity / OpenCode: the agent Odin published for the bot, like Kiro's
+	CHECK(team::plan_persona(revisor, "opencode", {}, "", true).label == "persona: opencode/odin-revisor (published by Odin)");
 	// the persona in its frontmatter
 	revisor.persona = "native:revisor";
 	const auto parsed = team::parse_markdown(team::to_markdown(revisor));
@@ -711,6 +769,42 @@ void test_persona(const fs::path& dir) {
 	CHECK(!apply_native_agent(*find_profile(profiles, "codex"), "x", argv, mode) && mode.empty());
 }
 
+// a session continued in a terminal with the engine's own CLI: the profile's resume_args
+void test_resume_command() {
+	const auto profiles = builtin_profiles();
+	CHECK(resume_argv(*find_profile(profiles, "claude"), "abc") == std::vector<std::string>({ "claude", "--resume", "abc" }));
+	CHECK(resume_argv(*find_profile(profiles, "codex"), "abc") == std::vector<std::string>({ "codex", "resume", "abc" }));
+	CHECK(resume_argv(*find_profile(profiles, "agy"), "abc") == std::vector<std::string>({ "agy", "--conversation", "abc" }));
+	CHECK(resume_argv(*find_profile(profiles, "kiro"), "abc") == std::vector<std::string>({ "kiro-cli", "chat", "--resume-id", "abc" }));
+	CHECK(resume_argv(*find_profile(profiles, "opencode"), "abc") == std::vector<std::string>({ "opencode", "--session", "abc" }));
+	CHECK(resume_argv(*find_profile(profiles, "gemini"), "abc").empty()); // its --resume takes no session id
+	CHECK(resume_argv(*find_profile(profiles, "codex"), "").empty());     // no id: nothing to resume
+	EngineProfile mine;
+	mine.id = "qwen";
+	CHECK(resume_argv(mine, "abc").empty()); // a user's agent: none unless configured
+}
+
+// Claude Code's [ai.engines.claude] command / args / env: kept by resolve_profiles, put on its command line
+void test_claude_profile_command() {
+	EngineOverride o;
+	o.id = "claude";
+	o.command = "/opt/bin/claude-wrapper";
+	o.args = { "--debug" };
+	o.has_args = true;
+	o.env = { "FOO=1" };
+	o.has_env = true;
+	const auto profiles = resolve_profiles({ o });
+	const EngineProfile* c = find_profile(profiles, "claude");
+	CHECK(c && c->command == "/opt/bin/claude-wrapper" && c->args == std::vector<std::string>({ "--debug" }) && c->env == std::vector<std::string>({ "FOO=1" }));
+	std::vector<std::string> argv = { "claude", "-p", "--verbose" };
+	if (c) apply_profile_command(*c, argv);
+	CHECK(argv == std::vector<std::string>({ "/opt/bin/claude-wrapper", "--debug", "-p", "--verbose" }));
+	// the built-in profile: the same command line
+	argv = { "claude", "-p" };
+	apply_profile_command(builtin_profiles().front(), argv);
+	CHECK(argv == std::vector<std::string>({ "claude", "-p" }));
+}
+
 int main() {
 	const fs::path dir = fs::temp_directory_path() / "odin_engine_tests";
 	std::error_code error;
@@ -726,6 +820,8 @@ int main() {
 	test_acp_commands();
 	test_fake_claude_mcp(dir);
 	test_persona(dir);
+	test_resume_command();
+	test_claude_profile_command();
 	fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

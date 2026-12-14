@@ -39,7 +39,7 @@ public:
 	bool start(const StartParams& params) override;
 	bool running() const override;
 	void stop() override;
-	void send(const std::string& text, const std::vector<claude::ImageAttachment>& images) override;
+	void send(const std::string& text, const std::vector<session::ImageAttachment>& images) override;
 	void interrupt() override;
 	void set_model(const std::string& model) override;
 	void set_permission_mode(const std::string& mode) override;
@@ -65,20 +65,24 @@ public:
 	fs::path transcript(const fs::path& cwd, const std::string& id) const override;
 	fs::path root() const override;
 	fs::path subagents_dir(const fs::path& session_transcript) const override;
+	// Codex: its rollouts ($CODEX_HOME or ~/.codex, sessions/); the others keep theirs in a form not
+	// read here (Kiro, Antigravity: databases)
+	NativeHistory native() const override;
 
 private:
 	std::string id_;
 };
 
+// what the user configured for the engine: engine::setup_of(id)'s (engine_setup.hpp)
 class AcpConfig : public ConfigProvider {
 public:
-	explicit AcpConfig(bool kiro) : kiro_(kiro) {}
+	explicit AcpConfig(std::string engine_id) : id_(std::move(engine_id)) {}
 	fs::path config_dir(const fs::path& home) const override;
-	team::ClaudeSetup discover(const fs::path& home, const std::vector<fs::path>& project_roots) const override;
+	team::EngineSetup discover(const fs::path& home, const std::vector<fs::path>& project_roots) const override;
 	team::SetupText setup_text(const fs::path& home, const std::vector<fs::path>& project_roots) const override;
 
 private:
-	bool kiro_ = false;
+	std::string id_;
 };
 
 // Nothing is installed into an ACP agent: the editor's MCP server goes with every session.

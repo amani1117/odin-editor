@@ -5,12 +5,12 @@
 #include "daemon/ci_fetch.hpp"
 
 #include "app/editor_app.hpp"
-#include "claude/agent_protocol.hpp"
-#include "claude/builds.hpp"
-#include "claude/chat_view.hpp"
-#include "claude/claude_model.hpp"
-#include "claude/claude_sessions.hpp"
-#include "claude/changes_tree.hpp"
+#include "session/agent_protocol.hpp"
+#include "session/builds.hpp"
+#include "session/chat_view.hpp"
+#include "session/session_model.hpp"
+#include "session/sessions.hpp"
+#include "session/changes_tree.hpp"
 #include "core/appearance.hpp"
 #include "core/avatar.hpp"
 #include "core/config.hpp"
@@ -468,7 +468,7 @@ std::string fetch_log(const CiCenter::Repo& repo, long long job, long long proje
 		out += '\n';
 	}
 	if (out.size() > kLogKeep) out.erase(0, out.size() - kLogKeep);
-	return claude::strip_ansi(out);
+	return session::strip_ansi(out);
 }
 
 std::vector<ci::MergeRequest> fetch_mrs(const CiCenter::Repo& repo, const std::string& scope, std::string& error) {
@@ -1950,7 +1950,7 @@ void CiCenter::show_log() {
 	}
 	errors_.clear();
 	Rlist_view_clear_items(errors_list_);
-	for (const claude::BuildError& e : claude::parse_build_errors(shown, 80)) {
+	for (const session::BuildError& e : session::parse_build_errors(shown, 80)) {
 		if (e.path.empty() || e.line <= 0) continue;
 		Shown s{ e.path, e.line, e.column, e.message };
 		std::string where = e.path;
@@ -2022,7 +2022,7 @@ void CiCenter::color_log(const std::string& shown) {
 		// file:line, drawn as a link (a click opens it)
 		int link_from = -1, link_to = -1;
 		if (!line.starts_with("$ ") && line.size() < 2000) {
-			for (const claude::BuildError& e : claude::parse_build_errors(line, 2)) {
+			for (const session::BuildError& e : session::parse_build_errors(line, 2)) {
 				if (e.path.empty() || e.line <= 0) continue;
 				const size_t at = line.find(e.path);
 				if (at == std::string_view::npos) continue;
@@ -2066,7 +2066,7 @@ int CiCenter::on_log_event(Rid editor, const REvent* event, void* user_data) {
 		text = nl == std::string_view::npos ? std::string_view() : text.substr(nl + 1);
 	}
 	const std::string_view row = text.substr(0, text.find('\n'));
-	for (const claude::BuildError& e : claude::parse_build_errors(row, 2)) {
+	for (const session::BuildError& e : session::parse_build_errors(row, 2)) {
 		if (e.path.empty() || e.line <= 0) continue;
 		const size_t at = row.find(e.path);
 		if (at == std::string_view::npos) continue;
@@ -2301,7 +2301,7 @@ void CiCenter::finished(Watch& w) {
 	if (w.avatar != R_INVALID_ID) app_.toast().show_as(w.avatar, kind, text, "Open", go, failed ? 12.0 : 7.0);
 	else app_.toast().show(kind, text, "Open", go, failed ? 12.0 : 7.0);
 	if (!Rwindow_is_active(app_.window())) {
-		const auto argv = claude::notify_argv(std::format("{} {} \xC2\xB7 {}", w.emoji, who, w.repo.name), verdict, w.png);
+		const auto argv = session::notify_argv(std::format("{} {} \xC2\xB7 {}", w.emoji, who, w.repo.name), verdict, w.png);
 		run_async_slow([argv] { Process::run(argv, {}); });
 	}
 	update_status();
@@ -2489,7 +2489,7 @@ void CiCenter::fetch_errors(LinkRec& r) {
 		auto errors = std::make_shared<std::vector<std::string>>();
 		if (ok) {
 			const std::string tail = ci::tail_lines(log, 400, 200000);
-			for (const claude::BuildError& e : claude::parse_build_errors(tail, 40)) {
+			for (const session::BuildError& e : session::parse_build_errors(tail, 40)) {
 				if (e.warning || e.path.empty() || e.line <= 0) continue;
 				std::string where = e.path;
 				std::replace(where.begin(), where.end(), '\\', '/');
@@ -3375,18 +3375,18 @@ void CiCenter::show_mr_changes() {
 	const std::string key = mr ? std::format("{}!{}:{}:{}", mr->project_path, mr->iid, mr->changes_read ? 1 : 0, mr->changes.size()) : std::string();
 	if (key == changes_for_) return; // the same files: the tree keeps its folds and selection
 	changes_for_ = key;
-	std::vector<claude::ChangesTree::Group> groups;
-	std::vector<claude::ChangesTree::File> files;
+	std::vector<session::ChangesTree::Group> groups;
+	std::vector<session::ChangesTree::File> files;
 	int plus = 0, minus = 0;
 	if (mr && !mr->changes.empty()) {
-		claude::ChangesTree::Group g;
+		session::ChangesTree::Group g;
 		g.key = "mr";
 		g.title = std::format("{} file{} changed", mr->changes.size(), mr->changes.size() == 1 ? "" : "s");
 		g.detail = std::format("{} \xE2\x86\x92 {}", mr->source, mr->target);
 		groups.push_back(std::move(g));
 		for (size_t i = 0; i < mr->changes.size(); ++i) {
 			const ci::Change& c = mr->changes[i];
-			claude::ChangesTree::File f;
+			session::ChangesTree::File f;
 			f.group = "mr";
 			f.rel = c.new_path.empty() ? c.old_path : c.new_path;
 			f.id = std::to_string(i);
@@ -3612,8 +3612,8 @@ void CiCenter::fill_thread_cards(const ci::MergeRequest& mr, const std::vector<s
 			if (const Rid a = Rwidget_get_child(note, 0); a != R_INVALID_ID) Rslot_set_valign(a, R_VALIGN_TOP);
 			Rwidget_add_child(notes, note);
 			// the text, drawn as the chat draws Markdown (as tall as it is)
-			auto conv = std::make_unique<claude::Conversation>();
-			auto view = std::make_unique<claude::ChatView>(Rfont_get_default(), app_.code_font(), body_size);
+			auto conv = std::make_unique<session::Conversation>();
+			auto view = std::make_unique<session::ChatView>(Rfont_get_default(), app_.code_font(), body_size);
 			view->fold_steps = false;
 			view->document = true;
 			view->fit_content();
@@ -3780,9 +3780,9 @@ void CiCenter::send_to_agent(const std::string& context, const fs::path& dir) {
 		}
 	}
 	const std::string text = prefix + context;
-	app_.claude().draft_prompt(text, dir);
+	app_.sessions().draft_prompt(text, dir);
 	if (modal_ && !modal_->pinned()) modal_->close();
-	app_.status("Drafted in the Claude composer: review it, then send.");
+	app_.status("Drafted in the session's composer: review it, then send.");
 }
 
 // ---------------------------------------------------------------------------
@@ -3927,11 +3927,11 @@ bool CiCenter::build_modal() {
 	thread_cards_ = w("ci.mr.thread.cards");
 	// Changes: a folder tree, the selected file's diff beside it
 	if (const Rid tree = w("ci.mr.changes.tree"); tree != R_INVALID_ID) {
-		changes_tree_ = std::make_unique<claude::ChangesTree>(app_, tree);
-		auto index_of = [](const claude::ChangesTree::Target& t) {
-			return t.kind == claude::ChangesTree::Target::Kind::File && !t.files.empty() ? std::atoi(t.files.front()->id.c_str()) : -1;
+		changes_tree_ = std::make_unique<session::ChangesTree>(app_, tree);
+		auto index_of = [](const session::ChangesTree::Target& t) {
+			return t.kind == session::ChangesTree::Target::Kind::File && !t.files.empty() ? std::atoi(t.files.front()->id.c_str()) : -1;
 		};
-		changes_tree_->on_open = [this, index_of](const claude::ChangesTree::Target& t) {
+		changes_tree_->on_open = [this, index_of](const session::ChangesTree::Target& t) {
 			const int i = index_of(t);
 			post_ui([this, i] { open_change(i); });
 		};
@@ -3939,7 +3939,7 @@ bool CiCenter::build_modal() {
 			const auto sel = changes_tree_->selection();
 			if (sel.size() == 1) preview_change(index_of(sel.front()));
 		};
-		changes_tree_->on_menu = [this, index_of](const claude::ChangesTree::Target& t, Rid menu) {
+		changes_tree_->on_menu = [this, index_of](const session::ChangesTree::Target& t, Rid menu) {
 			const int i = index_of(t);
 			if (i < 0) return;
 			Rmenu_item_set_clicked_callback(Rmenu_add_item(menu, "Open Diff"), [](Rid, void* u) {
@@ -4032,8 +4032,8 @@ bool CiCenter::build_modal() {
 	log_ = editor("ci.log.box", true);
 	Rtext_editor_set_line_numbers(log_, R_TRUE); // the level bars are drawn by the numbers
 	Rwidget_set_event_callback(log_, &CiCenter::on_log_event, this);
-	mr_conv_ = std::make_unique<claude::Conversation>();
-	mr_view_ = std::make_unique<claude::ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
+	mr_conv_ = std::make_unique<session::Conversation>();
+	mr_view_ = std::make_unique<session::ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
 	mr_text_ = mr_view_->widget();
 	Rwidget_add_child(w("ci.mr.text.box"), mr_text_);
 	Rslot_set_fill(mr_text_, 1.0f);
@@ -4789,7 +4789,7 @@ void CiCenter::job_log(const fs::path& dir, long long job, long long project, in
 		std::string out = ci::tail_lines(log, lines, 80000);
 		std::string errors;
 		size_t n = 0;
-		for (const claude::BuildError& e : claude::parse_build_errors(log, 40)) {
+		for (const session::BuildError& e : session::parse_build_errors(log, 40)) {
 			if (e.path.empty() || e.line <= 0) continue;
 			errors += std::format("  {}:{}: {}\n", e.path, e.line, first_line(e.message, 200));
 			if (++n >= 30) break;

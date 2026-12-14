@@ -1,6 +1,6 @@
 #include "browser/websocket.hpp"
 
-#include "claude/attachments.hpp"
+#include "session/attachments.hpp"
 
 #include <array>
 #include <cctype>
@@ -207,7 +207,7 @@ std::string sha1(std::string_view data) {
 }
 
 std::string accept_key(std::string_view key) {
-	return claude::base64(sha1(std::string(key) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+	return session::base64(sha1(std::string(key) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
 }
 
 std::string handshake_request(const Url& url, std::string_view key) {
@@ -315,7 +315,7 @@ bool WebSocket::connect(const std::string& url, std::string& error) {
 	}
 	std::string raw_key(16, '\0');
 	for (char& c : raw_key) c = static_cast<char>(random_u32() & 0xFF);
-	const std::string key = claude::base64(raw_key);
+	const std::string key = session::base64(raw_key);
 	if (!net::send_all(conn->socket, handshake_request(*parsed, key))) {
 		error = "cannot send the handshake";
 		return false;

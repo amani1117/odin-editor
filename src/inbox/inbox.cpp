@@ -4,10 +4,10 @@
 
 #include "app/editor_app.hpp"
 #include "ci/ci_center.hpp"
-#include "claude/agent_protocol.hpp"
-#include "claude/chat_view.hpp"
-#include "claude/claude_model.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/agent_protocol.hpp"
+#include "session/chat_view.hpp"
+#include "session/session_model.hpp"
+#include "session/sessions.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
 #include "core/process.hpp"
@@ -16,7 +16,9 @@
 #include "core/toast.hpp"
 #include "core/ui_kit.hpp"
 #include "daemon/daemon_client.hpp"
+#include "daemon/daemon_model.hpp"
 #include "editor/document_manager.hpp"
+#include "engine/engine.hpp"
 #include "git/git.hpp"
 #include "team/team.hpp"
 
@@ -54,6 +56,9 @@ std::string one_line(std::string s, size_t max = 140) {
 
 fs::path file_of() { return files::config_dir() / "inbox.json"; }
 
+// a run of the background service: the session it ran, on its engine, if it recorded one
+bool run_can_open(const inbox::Item& it) { return !daemon::run_session_id(it.data).empty(); }
+
 RichList::Tone tone_of(const std::string& kind) {
 	if (kind == "approval" || kind == "permission" || kind == "question" || kind == "paused") return RichList::Tone::Warning;
 	if (kind == "stalled" || kind == "conflict" || kind == "pipeline") return RichList::Tone::Danger;
@@ -74,7 +79,7 @@ void Inbox::init() {
 	c.add("inbox.show", "Waiting for You... (prompts, reviews, drafts, failed pipelines)", "Mod+Alt+W", [this] { open(); });
 	// every permission / MCP input still asked, of any session and any of its agents: the inbox on
 	// the first (they sort first); answered there or in the session's chat
-	c.add("claude.pending_permissions", "Claude: Pending Permissions", "", [this] {
+	c.add("claude.pending_permissions", "AI: Pending Permissions", "", [this] {
 		refresh();
 		std::string first;
 		size_t n = 0;
@@ -84,14 +89,14 @@ void Inbox::init() {
 			++n;
 		}
 		if (first.empty()) {
-			app_.status("Claude: no permission is pending.");
+			app_.status("AI: no permission is pending.");
 			return;
 		}
-		app_.status("Claude: {} pending permission{}", n, n == 1 ? "" : "s");
+		app_.status("AI: {} pending permission{}", n, n == 1 ? "" : "s");
 		open_item(first);
 	});
 	// what the sessions say changed: read again (coalesced)
-	app_.claude().on_activity([this, alive = std::weak_ptr<bool>(alive_)] {
+	app_.sessions().on_activity([this, alive = std::weak_ptr<bool>(alive_)] {
 		if (const auto a = alive.lock(); a && *a) schedule_refresh();
 	});
 	// a watched pipeline failed: kept until dismissed
@@ -173,7 +178,7 @@ void Inbox::refresh() {
 		it.color = t.color;
 	};
 	std::set<std::string> background_prompts; // prompts of routines' sessions: told here (their sessions are quiet)
-	for (const ClaudeSessions::Waiting& w : app_.claude().waiting_items()) {
+	for (const Sessions::Waiting& w : app_.sessions().waiting_items()) {
 		const std::string place = fs::path(w.folder).filename().string();
 		for (const auto& p : w.prompts) {
 			inbox::Item it;
@@ -195,7 +200,7 @@ void Inbox::refresh() {
 				it.who += " (" + p.agent + ")";
 			}
 			if (!p.agent.empty()) it.body += std::format("\n\nAsked by the {} bot, not the main session.", p.agent);
-			if (app_.claude().is_background(w.key)) background_prompts.insert(it.id);
+			if (app_.sessions().is_background(w.key)) background_prompts.insert(it.id);
 			list.push_back(std::move(it));
 		}
 		if (!w.stall.empty()) {
@@ -271,7 +276,7 @@ void Inbox::refresh() {
 		it.time = a.time;
 		face(it, std::string());
 		if (!a.session.empty()) {
-			for (const ClaudeSessions::Waiting& w : app_.claude().waiting_items()) {
+			for (const Sessions::Waiting& w : app_.sessions().waiting_items()) {
 				if (w.key == a.session) face(it, w.agent);
 			}
 		}
@@ -299,7 +304,7 @@ void Inbox::update_badge() {
 }
 
 void Inbox::notify(const inbox::Item& it) {
-	const std::string text = std::format("{} {} {}", it.emoji, it.who.empty() ? std::string("Claude") : it.who, it.title);
+	const std::string text = std::format("{} {} {}", it.emoji, it.who.empty() ? std::string("Agent") : it.who, it.title);
 	const std::string id = it.id;
 	const Rid face = it.mascot.empty() ? R_INVALID_ID : app_.team().texture(it.mascot, it.color);
 	auto go = [this, id] {
@@ -312,14 +317,14 @@ void Inbox::notify(const inbox::Item& it) {
 	if (!Rwindow_is_active(app_.window())) {
 		fs::path png;
 		if (const team::Teammate* t = app_.team().find(it.who)) png = app_.team().mascot_png(*t);
-		const auto argv = claude::notify_argv(std::format("{} {}", it.emoji, it.who.empty() ? std::string("Claude") : it.who), it.title, png);
+		const auto argv = session::notify_argv(std::format("{} {}", it.emoji, it.who.empty() ? std::string("Agent") : it.who), it.title, png);
 		run_async_slow([argv] { Process::run(argv, {}); });
 	}
 }
 
 void Inbox::add(inbox::Item it, bool notify_user) {
 	if (it.time == 0) it.time = now_seconds();
-	if (it.who.empty() && !it.mascot.empty()) it.who = "Claude";
+	if (it.who.empty() && !it.mascot.empty()) it.who = "Agent";
 	const bool fresh = store_.find(it.id) == nullptr;
 	const inbox::Item copy = it;
 	if (!store_.add(std::move(it))) return; // dismissed before
@@ -384,8 +389,8 @@ std::vector<std::pair<std::string, std::string>> Inbox::actions_of(const inbox::
 		if (it.data["type"].as_string() == "mr_reply") out = { { "discard", "Discard" }, { "open", "Open session" }, { "copy", "Copy" }, { "post", "Post reply" } };
 		else out = { { "discard", "Discard" }, { "open", "Open session" }, { "copy", "Copy" }, { "send", "Send to bot" } };
 	} else out = { { "dismiss", "Dismiss" }, { "open", "Open session" } };
-	// a run of the background service: its Claude session resumes here
-	if (it.session.empty() && it.data["claude_id"].as_string().empty()) std::erase_if(out, [](const auto& a) { return a.first == "open"; });
+	// a run of the background service: its session resumes here
+	if (it.session.empty() && !run_can_open(it)) std::erase_if(out, [](const auto& a) { return a.first == "open"; });
 	return out;
 }
 
@@ -393,7 +398,7 @@ void Inbox::act(const std::string& id, const std::string& action) {
 	const inbox::Item* found = item(id);
 	if (!found) return;
 	const inbox::Item it = *found; // the list changes under the action
-	ClaudeSessions& claude = app_.claude();
+	Sessions& claude = app_.sessions();
 	auto edited = [&] {
 		if (editor_ == R_INVALID_ID || selected_ != id) return it.body;
 		const char* t = Rtext_editor_get_text(editor_);
@@ -424,8 +429,8 @@ void Inbox::act(const std::string& id, const std::string& action) {
 	}
 	if (action == "open") {
 		if (modal_) modal_->close();
-		if (it.session.empty() && !it.data["claude_id"].as_string().empty()) {
-			claude.resume_claude_session(it.data["claude_id"].as_string(), it.data["cwd"].as_string().empty() ? it.dir : it.data["cwd"].as_string(),
+		if (it.session.empty() && run_can_open(it)) {
+			claude.resume_session(daemon::run_session_id(it.data), daemon::run_engine(it.data), it.data["cwd"].as_string().empty() ? it.dir : it.data["cwd"].as_string(),
 				it.data["title"].as_string().empty() ? it.title : it.data["title"].as_string());
 			return;
 		}
@@ -572,8 +577,8 @@ bool Inbox::build_modal() {
 		const std::string id = list_->rows()[static_cast<size_t>(index)].key;
 		post_ui([this, id, action] { act(id, action); });
 	};
-	conv_ = std::make_unique<claude::Conversation>();
-	view_ = std::make_unique<claude::ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
+	conv_ = std::make_unique<session::Conversation>();
+	view_ = std::make_unique<session::ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
 	Rwidget_add_child(body_box_, view_->widget());
 	Rslot_set_fill(view_->widget(), 1.0f);
 	view_->set_conversation(conv_.get());
@@ -661,7 +666,7 @@ void Inbox::show_selected() {
 	std::string meta = it->who.empty() ? std::string() : it->who;
 	if (!it->dir.empty()) meta += (meta.empty() ? "" : " \xC2\xB7 ") + files::generic(fs::path(it->dir));
 	if (const std::string a = ago(it->time, now_seconds()); !a.empty()) meta += (meta.empty() ? "" : " \xC2\xB7 ") + a;
-	if (!it->session.empty()) meta += " \xC2\xB7 session: " + app_.claude().session_title(it->session);
+	if (!it->session.empty()) meta += " \xC2\xB7 session: " + app_.sessions().session_title(it->session);
 	set_text(meta_, meta);
 	{
 		// the banner takes the item's color: red a failure, amber what waits on you, blue the rest

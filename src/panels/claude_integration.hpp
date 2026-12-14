@@ -1,6 +1,7 @@
 // The editor's Claude Code plugin: hooks (Stop, SubagentStop, Notification)
 // that append one JSON line per call to <config>/claude-events.jsonl, which the
-// sidebar's LIVE AGENTS panel shows (with the editor's own sessions, on every engine). It is installed with Claude Code's own CLI, from a
+// sidebar's Live Bots panel shows (with the editor's own sessions, on every engine: append_event;
+// the other engines' Odin integration is its MCP server only, no hooks). It is installed with Claude Code's own CLI, from a
 // local marketplace the editor writes in <config>/claude-plugin/:
 //   claude plugin marketplace add <config>/claude-plugin
 //   claude plugin install odin@odin
@@ -28,7 +29,7 @@ inline constexpr const char* kLegacyMarketplace = "custom-editor";
 inline constexpr const char* kLegacyPlugin = "custom-editor-events";
 // raised whenever the plugin's files change, the MCP server's tool list included (unit_mcp pins
 // the list): an installed older version is updated at startup (quietly, through the claude CLI)
-inline constexpr const char* kPluginVersion = "2.2.0";
+inline constexpr const char* kPluginVersion = "2.3.0";
 // the MCP server's tools as Claude Code names them through the plugin (mcp__plugin_odin_odin__*):
 // what --disallowedTools takes to hide them when a session gets the running editor's own server
 inline constexpr const char* kPluginToolsPrefix = "mcp__plugin_odin_odin";
@@ -103,6 +104,15 @@ void save_integration_state(const IntegrationState& state, const fs::path& file)
 bool install_remote_integration(const std::string& target_key, const fs::path& home, const std::string& server_exe, std::string& log);
 // the plugin of this version is on that host (its sessions then need no --mcp-config)
 bool remote_integration_current(const std::string& target_key);
+
+// ---- Odin's integration in the other engines (engine::Setup::install_integration) ----
+// Offered once per engine and place (the engine in use, where its CLI is installed): the place is
+// "" for this computer, a remote host's key. Claude Code keeps its own state above (offered).
+// <config>/integration-offers.txt: one "<place>\t<engine>" line per offer made.
+fs::path integration_offers_file();
+// pure (unit tested)
+bool integration_offered(std::string_view offers, std::string_view place, std::string_view engine);
+std::string with_integration_offered(std::string offers, std::string_view place, std::string_view engine);
 
 // one line in the log from the editor itself, for the sessions it runs on any engine (a turn
 // ended: "Stop"; it waits for an answer: "Notification"; `engine`: its id, "" Claude Code): LIVE

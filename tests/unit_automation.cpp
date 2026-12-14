@@ -1,5 +1,5 @@
 // Approval rules, the "Waiting for you" inbox and routines: the logic (no window, no process).
-#include "claude/approval_rules.hpp"
+#include "session/approval_rules.hpp"
 #include "core/files.hpp"
 #include "core/json.hpp"
 #include "inbox/inbox_model.hpp"
@@ -27,7 +27,7 @@ int g_checks = 0;
 
 namespace fs = std::filesystem;
 using namespace ed;
-using namespace ed::claude;
+using namespace ed::session;
 
 fs::path temp_dir(const char* name) {
 	const fs::path dir = fs::temp_directory_path() / (std::string("ce-auto-") + name);

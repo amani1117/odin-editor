@@ -240,6 +240,8 @@ void test_assistant() {
 	CHECK(as::auto_allowed("mcp__odin-assistant__team_list") && as::auto_allowed("mcp__odin-assistant__workflow_get") && as::auto_allowed("mcp__odin-assistant__engines_list"));
 	CHECK(as::auto_allowed("mcp__odin-assistant__workflow_set") && as::auto_allowed("mcp__odin-assistant__teammate_set"));
 	CHECK(as::asks_itself("mcp__odin-assistant__workflow_set") && as::asks_itself("mcp__odin__teammate_create") && !as::asks_itself("mcp__odin-assistant__team_list"));
+	CHECK(as::asks_itself("mcp__odin-assistant__engine_mcp_add") && as::asks_itself("mcp__odin-assistant__engine_mcp_remove") && !as::asks_itself("mcp__odin-assistant__engine_setup_get"));
+	CHECK(as::auto_allowed("mcp__odin-assistant__engine_setup_get") && std::find(as::view_names().begin(), as::view_names().end(), "engines") != as::view_names().end());
 	{
 		const std::string p = as::system_prompt({});
 		CHECK(p.find("workflow_set") != std::string::npos && p.find("replace_agent") != std::string::npos && p.find("substitui o Revi pelo agy") != std::string::npos);

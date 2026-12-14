@@ -7,8 +7,8 @@
 // the remote, a Claude Code session over stream-json with stderr apart, the editor's MCP tool
 // called by that remote Claude and forwarded back to the editor (ipc/call), AI CHANGES read from
 // the remote transcript. No network, no real host, nothing outside a temporary folder.
-#include "claude/ai_changes.hpp"
-#include "claude/session_index.hpp"
+#include "session/ai_changes.hpp"
+#include "session/session_index.hpp"
 #include "core/files.hpp"
 #include "core/json.hpp"
 #include "core/process.hpp"
@@ -31,9 +31,9 @@
 
 // session_index's only use of agent_protocol (which pulls the hub and the chat): the time of a
 // transcript's last line, not checked here
-namespace ed::claude {
+namespace ed::session {
 int64_t parse_iso_time(std::string_view) { return 0; }
-} // namespace ed::claude
+} // namespace ed::session
 
 namespace {
 
@@ -292,15 +292,15 @@ void test_tools(const fs::path& dir) {
 	for (char& c : slug)
 		if (!std::isalnum(static_cast<unsigned char>(c))) c = '-';
 	const fs::path transcript("ssh://acme-dev" + files::generic(remote_home) + "/.claude/projects/" + slug + "/" + session_id + ".jsonl");
-	claude::AiChangeLog log;
+	session::AiChangeLog log;
 	CHECK(log.read_session(transcript));
 	CHECK(log.files().size() == 1);
 	if (log.files().size() == 1) {
-		const claude::AiFile& f = log.files()[0];
+		const session::AiFile& f = log.files()[0];
 		CHECK(f.path == uri + "/README.md"); // the editor's path of the remote file
 		std::string now;
 		CHECK(files::read(fs::path(f.path), now) && now.ends_with("Edited on the remote by Claude.\n"));
-		const claude::AiBaseline base = claude::ai_baseline(f, now);
+		const session::AiBaseline base = session::ai_baseline(f, now);
 		CHECK(base.known && base.text == "# acme\n\nThe acme service.\n");
 	}
 	CHECK(!log.read_session(transcript)); // nothing new since
@@ -308,9 +308,9 @@ void test_tools(const fs::path& dir) {
 	// the sessions list's index of the remote's ~/.claude/projects: listed and read (head / tail)
 	// through the Host, kept in a file of that host's own
 	{
-		claude::TranscriptIndex index(dir / "session-index");
+		session::TranscriptIndex index(dir / "session-index");
 		size_t reads = 0;
-		const std::vector<claude::TranscriptMeta> metas = index.scan(transcript.parent_path(), &reads);
+		const std::vector<session::TranscriptMeta> metas = index.scan(transcript.parent_path(), &reads);
 		CHECK(metas.size() == 1 && reads == 1);
 		if (metas.size() == 1) {
 			CHECK(metas[0].id == session_id);

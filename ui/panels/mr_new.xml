@@ -46,8 +46,8 @@
 				</Border>
 				<Spacer Slot.Fill="1"/>
 				<ComboBox Name="mrn.template" Width="190" Slot.VAlign="Center" Tooltip="The repository's merge request templates (.gitlab/merge_request_templates, .github/pull_request_template.md)"/>
-				<Button Name="mrn.ai" Class="pill ai" Slot.VAlign="Center" Tooltip="Draft the title and the description from the commits and the diff stat (Claude, haiku; the template's sections kept). Never creates anything.">✦ Write with AI</Button>
-				<Button Name="mrn.send" Style="Flat" Slot.VAlign="Center" Tooltip="Draft a request in the Claude composer: a bot writes the title and the description (not sent)">Send to Bot</Button>
+				<Button Name="mrn.ai" Class="pill ai" Slot.VAlign="Center" Tooltip="Draft the title and the description from the commits and the diff stat (a quick call to the default AI engine, its cheapest model; the template's sections kept). Never creates anything.">✦ Write with AI</Button>
+				<Button Name="mrn.send" Style="Flat" Slot.VAlign="Center" Tooltip="Draft a request in the session's composer: a bot writes the title and the description (not sent)">Send to Bot</Button>
 			</HBox>
 			<Border Class="group" Padding="2" Slot.Fill="1" MinHeight="200">
 				<VBox Spacing="0">

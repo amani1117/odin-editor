@@ -68,7 +68,7 @@ void system_hold(bool hold) {
 #if defined(__APPLE__)
 	if (hold && s.assertion == kIOPMNullAssertionID) {
 		IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleSystemSleep, kIOPMAssertionLevelOn,
-			CFSTR("Odin: Claude is working"), &s.assertion);
+			CFSTR("Odin: an AI session is working"), &s.assertion);
 	} else if (!hold && s.assertion != kIOPMNullAssertionID) {
 		IOPMAssertionRelease(s.assertion);
 		s.assertion = kIOPMNullAssertionID;
@@ -87,7 +87,7 @@ void system_hold(bool hold) {
 		const pid_t pid = fork();
 		if (pid == 0) {
 			// no systemd: the child just ends (nothing held, nothing breaks)
-			execlp("systemd-inhibit", "systemd-inhibit", "--what=idle:sleep", "--who=Odin", "--why=Claude is working",
+			execlp("systemd-inhibit", "systemd-inhibit", "--what=idle:sleep", "--who=Odin", "--why=an AI session is working",
 				"--mode=block", "sleep", "infinity", static_cast<char*>(nullptr));
 			_exit(127);
 		}

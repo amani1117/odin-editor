@@ -4,20 +4,22 @@
 
 #include "app/editor_app.hpp"
 #include "board/board_index.hpp"
-#include "claude/activity.hpp"
-#include "claude/agent_protocol.hpp"
-#include "claude/agent_view.hpp"
-#include "claude/ai_changes.hpp"
-#include "claude/chat_view.hpp"
-#include "claude/claude_model.hpp"
-#include "claude/claude_sessions.hpp"
-#include "claude/usage_limit.hpp"
+#include "session/activity.hpp"
+#include "session/agent_protocol.hpp"
+#include "session/agent_view.hpp"
+#include "session/ai_changes.hpp"
+#include "session/chat_view.hpp"
+#include "session/session_model.hpp"
+#include "session/sessions.hpp"
+#include "session/resume_picker.hpp"
+#include "session/usage_limit.hpp"
 #include "core/crash.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
 #include "core/rich_list.hpp"
 #include "core/toast.hpp"
 #include "editor/document_manager.hpp"
+#include "engine/engine.hpp"
 #include "git/diff_view.hpp"
 #include "git/git.hpp"
 #include "remote/target.hpp"
@@ -152,7 +154,7 @@ void Board::init() {
 		export_csv({});
 	});
 	// what the sessions do changed: the live part again (coalesced), the costs of turns that ended
-	app_.claude().on_activity([this, alive = std::weak_ptr<bool>(alive_)] {
+	app_.sessions().on_activity([this, alive = std::weak_ptr<bool>(alive_)] {
 		const auto a = alive.lock();
 		if (!a || !*a) return;
 		note_costs();
@@ -172,8 +174,8 @@ bool Board::is_open() const { return modal_ && modal_->visible(); }
 
 // a turn that ended in an open session: its cost kept (transcripts carry none)
 void Board::note_costs() {
-	for (claude::AgentView* v : app_.claude().open_views()) {
-		const claude::TurnStats& s = v->session().conversation().last_turn();
+	for (session::AgentView* v : app_.sessions().open_views()) {
+		const session::TurnStats& s = v->session().conversation().last_turn();
 		if (s.cost_usd <= 0.0) continue;
 		auto& seen = turn_seen_[v->key()];
 		if (seen.first == s.seconds && seen.second == s.cost_usd) continue;
@@ -274,8 +276,8 @@ bool Board::build() {
 		post_ui([this, path] { file_action(path, "diff"); });
 	};
 	make_list(steps_list_, "board.d.steps", "No step.", false);
-	conv_ = std::make_unique<claude::Conversation>();
-	summary_ = std::make_unique<claude::ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
+	conv_ = std::make_unique<session::Conversation>();
+	summary_ = std::make_unique<session::ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
 	summary_->set_conversation(conv_.get());
 	summary_->fold_steps = false;
 	summary_->document = true;
@@ -322,7 +324,7 @@ void Board::on_button(Rid button, void* user_data) {
 		} else if (name == "board.d.rerun") {
 			if (!t) return;
 			self->modal_->close();
-			self->app_.claude().prompt_in(t->cwd.empty() ? fs::current_path() : fs::path(t->cwd), t->prompt.empty() ? t->title : t->prompt);
+			self->app_.sessions().prompt_in(t->cwd.empty() ? fs::current_path() : fs::path(t->cwd), t->prompt.empty() ? t->title : t->prompt);
 		} else if (name == "board.d.continue") {
 			if (!t) return;
 			std::string draft = std::format("Continue this task: \"{}\".", one_line(t->title, 160));
@@ -355,7 +357,7 @@ void Board::reindex(bool full) {
 	// the sessions whose process runs: their last task runs too
 	std::set<std::string> live;
 	std::vector<std::pair<fs::path, bool>> live_files;
-	for (claude::AgentView* v : app_.claude().open_views()) {
+	for (session::AgentView* v : app_.sessions().open_views()) {
 		const std::string id = v->session().session_id();
 		if (id.empty()) continue;
 		const bool running = v->session().running();
@@ -365,8 +367,14 @@ void Board::reindex(bool full) {
 	}
 	auto index = index_;
 	auto alive = std::weak_ptr<bool>(alive_);
-	const fs::path home = claude::claude_home();
-	run_async([this, index, alive, home, live, live_files, full] {
+	// every engine's history root (Claude Code's projects folder, each ACP engine's transcripts the
+	// editor keeps), each once: the board's history is every engine's
+	history_roots_.clear();
+	for (session::HistoryRoot& r : session::history_roots())
+		if (!files::is_remote(r.root)) history_roots_.emplace_back(engine::record_engine(r.engine), r.root);
+	std::vector<fs::path> roots;
+	for (const auto& [engine, root] : history_roots_) roots.push_back(root);
+	run_async([this, index, alive, roots, live, live_files, full] {
 		index->load();
 		// what was kept shows at once, the reading goes on
 		post_ui([this, alive] {
@@ -377,7 +385,14 @@ void Board::reindex(bool full) {
 			refilter();
 		});
 		const int64_t now = now_seconds();
-		if (full) index->update(board::BoardIndex::project_folders(home), now, live);
+		if (full) {
+			std::vector<fs::path> folders;
+			for (const fs::path& root : roots) {
+				std::vector<fs::path> some = board::BoardIndex::history_folders(root);
+				folders.insert(folders.end(), some.begin(), some.end());
+			}
+			index->update(folders, now, live);
+		}
 		else {
 			for (const auto& [file, running] : live_files) index->update_one(file, now, running);
 		}
@@ -406,7 +421,7 @@ void Board::schedule_live() {
 		if (!is_open()) return;
 		collect_live();
 		// the live transcripts' new lines (tokens, files, commits so far): at most every few seconds
-		const double now = claude::Activity::now();
+		const double now = session::Activity::now();
 		if (now - last_live_index_ > 4.0) {
 			last_live_index_ = now;
 			reindex(false);
@@ -418,17 +433,17 @@ void Board::schedule_live() {
 
 void Board::collect_live() {
 	live_.clear();
-	ClaudeSessions& sessions = app_.claude();
-	const double now = claude::Activity::now();
+	Sessions& sessions = app_.sessions();
+	const double now = session::Activity::now();
 	std::map<std::string, const Task*> running_task; // session id -> its running Main task
 	for (const Task& t : history_) {
 		if (t.kind == Kind::Main && t.outcome == Outcome::Running && !running_task.count(t.session)) running_task[t.session] = &t;
 	}
-	for (claude::AgentView* v : sessions.open_views()) {
-		claude::AgentSession& s = v->session();
-		const claude::Conversation& conv = s.conversation();
-		const claude::Activity& act = conv.activity();
-		const claude::SessionRecord* rec = sessions.find_record(v->key());
+	for (session::AgentView* v : sessions.open_views()) {
+		session::AgentSession& s = v->session();
+		const session::Conversation& conv = s.conversation();
+		const session::Activity& act = conv.activity();
+		const session::SessionRecord* rec = sessions.find_record(v->key());
 		Live base;
 		base.key = v->key();
 		base.session = s.session_id();
@@ -441,10 +456,10 @@ void Board::collect_live() {
 		} else {
 			base.project = s.cwd().filename().string();
 		}
-		base.engine = s.engine_id().empty() ? std::string("claude") : s.engine_id();
+		base.engine = engine::record_engine(s.engine_id());
 		base.routine = sessions.is_background(v->key());
 		const team::Teammate& face = app_.team().who(s.agent());
-		base.who = s.agent().empty() ? std::string("Claude") : face.name;
+		base.who = s.agent().empty() ? std::string("Agent") : face.name;
 		base.emoji = face.emoji;
 		base.mascot = face.mascot;
 		base.color = face.color;
@@ -452,14 +467,14 @@ void Board::collect_live() {
 		// what waits for the user: each prompt its own card (Allow / Deny on it)
 		const auto& blocks = conv.blocks();
 		for (size_t i = 0; i < blocks.size(); ++i) {
-			const claude::Block& b = blocks[i];
-			if (b.kind != claude::Block::Kind::Approval || b.answer != claude::Block::Answer::Pending) continue;
+			const session::Block& b = blocks[i];
+			if (b.kind != session::Block::Kind::Approval || b.answer != session::Block::Answer::Pending) continue;
 			if (!b.forward_key.empty()) continue; // another session's prompt: that session's card
 			Live p = base;
 			p.id = std::format("prompt:{}:{}", v->key(), i);
 			p.state = Live::State::Waiting;
 			p.block = i;
-			p.prompt_question = b.tool_name == claude::kAskTool;
+			p.prompt_question = b.tool_name == session::kAskTool;
 			p.step = p.prompt_question ? "asks a question" : std::format("wants to {} {}", b.tool_name == "Bash" ? "run" : "use", one_line(b.tool_name == "Bash" ? b.tool_arg : b.tool_name + (b.tool_arg.empty() ? "" : " " + b.tool_arg), 90));
 			if (!b.agent.empty()) {
 				const team::Teammate& who = app_.team().who(b.agent);
@@ -477,18 +492,18 @@ void Board::collect_live() {
 		if (v->paused()) {
 			main.state = Live::State::Paused;
 			main.paused_until = v->resume_at();
-			main.step = v->resume_at() > 0 ? "paused until " + claude::clock_label(v->resume_at(), now_seconds()) : std::string("paused by a usage limit");
+			main.step = v->resume_at() > 0 ? "paused until " + session::clock_label(v->resume_at(), now_seconds()) : std::string("paused by a usage limit");
 			main.since = now - static_cast<double>(now_seconds() - v->paused_since());
 			show = true;
 		} else if (const std::string stall = v->stalled(); !stall.empty()) {
 			main.state = Live::State::Stalled;
 			main.step = stall;
 			show = true;
-		} else if (const auto* st = sessions.session_status(v->key()); st && st->state == "waiting" && act.phase() == claude::Activity::Phase::Idle) {
+		} else if (const auto* st = sessions.session_status(v->key()); st && st->state == "waiting" && act.phase() == session::Activity::Phase::Idle) {
 			main.state = Live::State::Waiting;
 			main.step = "waits: " + one_line(st->text, 100);
 			show = true;
-		} else if (act.phase() != claude::Activity::Phase::Idle && act.phase() != claude::Activity::Phase::Permission) {
+		} else if (act.phase() != session::Activity::Phase::Idle && act.phase() != session::Activity::Phase::Permission) {
 			main.state = Live::State::Working;
 			main.step = act.label(now);
 			if (const std::string plan = act.plan_line(); !plan.empty()) main.step += " \xC2\xB7 " + plan;
@@ -497,8 +512,8 @@ void Board::collect_live() {
 		if (show) live_.push_back(std::move(main));
 		// its subagents and background commands that still run
 		std::set<std::string> sides; // a task the activity knows twice (by its call and by its task id): one card
-		for (const claude::SideTask& t : act.tasks()) {
-			if (t.state != claude::SideTask::State::Running) continue;
+		for (const session::SideTask& t : act.tasks()) {
+			if (t.state != session::SideTask::State::Running) continue;
 			const bool seen = (!t.tool_use_id.empty() && sides.count(t.tool_use_id)) || (!t.task_id.empty() && sides.count(t.task_id)) ||
 				(!t.agent_id.empty() && sides.count(t.agent_id)) || (!t.description.empty() && sides.count("d:" + t.description));
 			for (const std::string& k : { t.tool_use_id, t.task_id, t.agent_id, t.description.empty() ? std::string() : "d:" + t.description }) {
@@ -508,12 +523,12 @@ void Board::collect_live() {
 			Live side = base;
 			side.id = std::format("live:{}:{}", v->key(), t.tool_use_id.empty() ? t.task_id : t.tool_use_id);
 			side.task_tool = t.tool_use_id.empty() ? t.task_id : t.tool_use_id;
-			side.kind = t.kind == claude::SideTask::Kind::Agent ? Kind::Subagent : Kind::Background;
-			side.title = !t.description.empty() ? t.description : !t.command.empty() ? claude::compact_step(t.command) : std::string("Background task");
-			side.step = t.doing.empty() ? (t.kind == claude::SideTask::Kind::Agent ? std::string("working") : one_line(t.command, 100)) : t.doing;
+			side.kind = t.kind == session::SideTask::Kind::Agent ? Kind::Subagent : Kind::Background;
+			side.title = !t.description.empty() ? t.description : !t.command.empty() ? session::compact_step(t.command) : std::string("Background task");
+			side.step = t.doing.empty() ? (t.kind == session::SideTask::Kind::Agent ? std::string("working") : one_line(t.command, 100)) : t.doing;
 			side.since = t.started > 0.0 ? t.started : now;
 			side.tokens = t.tokens;
-			if (t.kind == claude::SideTask::Kind::Agent) {
+			if (t.kind == session::SideTask::Kind::Agent) {
 				const team::Teammate& who = app_.team().who(t.agent_type);
 				side.who = app_.team().find(t.agent_type) ? who.name : (t.agent_type.empty() ? std::string("agent") : t.agent_type);
 				side.emoji = who.emoji;
@@ -532,18 +547,26 @@ std::string Board::who_of(const Task& t) const {
 	if (t.kind == Kind::Background) return "Shell";
 	if (t.kind == Kind::Subagent) {
 		if (const team::Teammate* m = app_.team().find(t.agent)) return m->name;
-		const std::string named = claude::agent_display_name(t.agent);
+		const std::string named = session::agent_display_name(t.agent);
 		return named.empty() ? t.agent : named;
 	}
-	const claude::SessionRecord* rec = app_.claude().find_record(t.session);
+	const session::SessionRecord* rec = app_.sessions().find_record(t.session);
 	if (rec && !rec->agent.empty()) return app_.team().who(rec->agent).name;
-	if (claude::AgentView* v = view_of_session(t.session); v && !v->session().agent().empty()) return app_.team().who(v->session().agent()).name;
-	return "Claude";
+	if (session::AgentView* v = view_of_session(t.session); v && !v->session().agent().empty()) return app_.team().who(v->session().agent()).name;
+	return "Agent";
 }
 
 std::string Board::engine_of(const Task& t) const {
-	const claude::SessionRecord* rec = app_.claude().find_record(t.session);
-	return rec && !rec->engine.empty() ? rec->engine : std::string("claude");
+	if (const session::SessionRecord* rec = app_.sessions().find_record(t.session)) return engine::record_engine(rec->engine);
+	// no record (a session run outside the editor, or forgotten): the engine whose history holds its transcript
+	if (!t.transcript.empty()) {
+		const std::string transcript = files::generic(fs::path(t.transcript));
+		for (const auto& [engine, root] : history_roots_) {
+			const std::string r = files::generic(root);
+			if (!r.empty() && transcript.size() > r.size() && transcript.compare(0, r.size(), r) == 0 && transcript[r.size()] == '/') return engine;
+		}
+	}
+	return engine::record_engine({}); // a transcript of no known root: Claude Code's (as a record without an engine)
 }
 
 const Task* Board::task(const std::string& id) const {
@@ -561,11 +584,11 @@ const Board::Live* Board::live(const std::string& id) const {
 	return nullptr;
 }
 
-claude::AgentView* Board::view_of_session(const std::string& claude_id) const {
+session::AgentView* Board::view_of_session(const std::string& claude_id) const {
 	if (claude_id.empty()) return nullptr;
-	for (claude::AgentView* v : app_.claude().open_views()) {
+	for (session::AgentView* v : app_.sessions().open_views()) {
 		if (v->session().session_id() == claude_id) return v;
-		const claude::SessionRecord* r = app_.claude().find_record(v->key());
+		const session::SessionRecord* r = app_.sessions().find_record(v->key());
 		if (r && r->claude_id == claude_id) return v;
 	}
 	return nullptr;
@@ -647,7 +670,7 @@ RichList::Row Board::live_row(const Live& l, double now) const {
 	RichList::Seg title = seg(one_line(prompt ? l.step : l.title, 120));
 	title.fill = true;
 	r.line1.push_back(title);
-	RichList::Seg el = seg(l.state == Live::State::Paused && l.paused_until > 0 ? "until " + board::clock_of(l.paused_until) : claude::Activity::elapsed(std::max(0.0, now - l.since)),
+	RichList::Seg el = seg(l.state == Live::State::Paused && l.paused_until > 0 ? "until " + board::clock_of(l.paused_until) : session::Activity::elapsed(std::max(0.0, now - l.since)),
 		RichList::Tone::Dim);
 	el.right = true;
 	el.size = -1.0f;
@@ -753,7 +776,7 @@ RichList::Row Board::task_row(const Task& t, int64_t now, bool timeline) const {
 
 void Board::fill() {
 	if (root_ == R_INVALID_ID) return;
-	const double now = claude::Activity::now();
+	const double now = session::Activity::now();
 	const int64_t wall = now_seconds();
 	std::vector<RichList::Row> cols[4];
 	auto live_ok = [this](const Live& l) {
@@ -775,12 +798,12 @@ void Board::fill() {
 	}
 	std::set<std::string> live_sessions;
 	for (const Live& l : live_) live_sessions.insert(l.session);
-	for (claude::AgentView* v : app_.claude().open_views()) live_sessions.insert(v->session().session_id());
+	for (session::AgentView* v : app_.sessions().open_views()) live_sessions.insert(v->session().session_id());
 	for (const Task* t : shown_) {
 		if (t->outcome == Outcome::Running) {
 			// a running task without its live card (a session of another editor, a terminal): Running
 			// (a session of this editor that does not run is no running work: its end was not written)
-			if (!live_sessions.count(t->session) && !app_.claude().find_record(t->session) && !view_of_session(t->session))
+			if (!live_sessions.count(t->session) && !app_.sessions().find_record(t->session) && !view_of_session(t->session))
 				cols[0].push_back(task_row(*t, wall, false));
 			continue;
 		}
@@ -948,7 +971,7 @@ void Board::show_selected() {
 		set_text(w("board.d.meta"), m);
 		const team::Teammate* face = nullptr;
 		if (t->kind == Kind::Subagent) face = app_.team().find(t->agent);
-		else if (const claude::SessionRecord* rec = app_.claude().find_record(t->session); rec && !rec->agent.empty()) face = &app_.team().who(rec->agent);
+		else if (const session::SessionRecord* rec = app_.sessions().find_record(t->session); rec && !rec->agent.empty()) face = &app_.team().who(rec->agent);
 		if (face) {
 			mascot = face->mascot;
 			color = face->color;
@@ -978,7 +1001,7 @@ void Board::show_selected() {
 		set_class(label, "t-cyan", working);
 		set_text(w("board.d.kind"), kind_word(l->kind));
 		set_text(w("board.d.who"), (l->emoji.empty() ? "" : l->emoji + " ") + l->who);
-		set_text(w("board.d.meta"), l->cwd + "  \xC2\xB7  " + l->engine + (l->routine ? "  \xC2\xB7  routine run" : ""));
+		set_text(w("board.d.meta"), l->cwd + "  \xC2\xB7  " + engine::Registry::get().short_name(l->engine) + (l->routine ? "  \xC2\xB7  routine run" : ""));
 		if (!l->mascot.empty()) {
 			mascot = l->mascot;
 			color = l->color;
@@ -991,7 +1014,7 @@ void Board::show_selected() {
 		set_text(w("board.d.kind"), "");
 		set_text(w("board.d.who"), "");
 		set_text(w("board.d.meta"), "");
-		md = history_.empty() ? "The board lists what your bots do now and every task they did, read from Claude Code's transcripts."
+		md = history_.empty() ? "The board lists what your bots do now and every task they did, read from their sessions' transcripts."
 							  : "Pick a card on the left: what the task did, its files (with their review boxes and diffs) and its steps show here.";
 	}
 	const std::string host = l ? l->host : std::string();
@@ -1042,9 +1065,9 @@ void Board::fill_files() {
 	}
 	std::vector<RichList::Row> rows;
 	if (t) {
-		const claude::SessionRecord* rec = app_.claude().find_record(t->session);
-		std::vector<ClaudeSessions::ReviewMark> marks;
-		if (rec) marks = app_.claude().review_marks(rec->key);
+		const session::SessionRecord* rec = app_.sessions().find_record(t->session);
+		std::vector<Sessions::ReviewMark> marks;
+		if (rec) marks = app_.sessions().review_marks(rec->key);
 		const std::string root = rec ? files::generic(fs::path(rec->repo)) : std::string();
 		for (const board::FileChange& f : t->files) {
 			std::string relative;
@@ -1168,20 +1191,20 @@ void Board::file_action(const std::string& path, const std::string& action) {
 		}
 	}
 	if (!t) return;
-	const claude::SessionRecord* rec = app_.claude().find_record(t->session);
+	const session::SessionRecord* rec = app_.sessions().find_record(t->session);
 	if (action == "review") {
 		if (!rec) return;
 		const std::string root = files::generic(fs::path(rec->repo));
 		std::string relative;
 		if (!root.empty() && path.size() > root.size() + 1 && path.starts_with(root) && path[root.size()] == '/') relative = path.substr(root.size() + 1);
 		const bool reviewed = rec->reviewed.count(path) || (!relative.empty() && rec->reviewed.count(relative));
-		app_.claude().set_reviewed(rec->key, path, !reviewed);
+		app_.sessions().set_reviewed(rec->key, path, !reviewed);
 		fill_files();
 		return;
 	}
 	if (action != "diff") return;
 	// the session's tab is open: its own diff (the baseline it knows)
-	if (claude::AgentView* v = view_of_session(t->session)) {
+	if (session::AgentView* v = view_of_session(t->session)) {
 		v->show_ai_diff(path);
 		modal_->close();
 		return;
@@ -1190,11 +1213,11 @@ void Board::file_action(const std::string& path, const std::string& action) {
 	const std::string transcript = t->transcript, shown = fs::path(path).filename().string();
 	auto alive = std::weak_ptr<bool>(alive_);
 	run_async([this, alive, transcript, path, shown] {
-		claude::AiChangeLog log;
+		session::AiChangeLog log;
 		log.read_session(fs::path(transcript));
 		auto text = std::make_shared<std::string>();
-		for (const claude::AiFile& f : log.files()) {
-			if (f.path == path || files::same_path(fs::path(f.path), fs::path(path))) *text = claude::ai_steps_diff(f, shown);
+		for (const session::AiFile& f : log.files()) {
+			if (f.path == path || files::same_path(fs::path(f.path), fs::path(path))) *text = session::ai_steps_diff(f, shown);
 		}
 		post_ui([this, alive, text, path, shown] {
 			const auto a = alive.lock();
@@ -1222,8 +1245,8 @@ void Board::act_live(const std::string& id, const std::string& action) {
 		return;
 	}
 	const Live l = *found;
-	ClaudeSessions& sessions = app_.claude();
-	claude::AgentView* v = sessions.session_view(l.key);
+	Sessions& sessions = app_.sessions();
+	session::AgentView* v = sessions.session_view(l.key);
 	if (action == "open") {
 		if (!v) return;
 		modal_->close();
@@ -1256,16 +1279,16 @@ void Board::open_task(const Task& t, const std::string& draft) {
 	}
 	prompt = prompt.substr(0, std::min<size_t>(prompt.size(), 60));
 	modal_->close();
-	if (claude::AgentView* v = view_of_session(session)) {
-		app_.claude().open_session(v->key());
+	if (session::AgentView* v = view_of_session(session)) {
+		app_.sessions().open_session(v->key());
 		v->show();
 	} else {
-		app_.claude().focus_session(session, t.cwd.empty() ? fs::current_path() : fs::path(t.cwd));
+		app_.sessions().focus_session(session, t.cwd.empty() ? fs::current_path() : fs::path(t.cwd));
 	}
 	// the tab comes (resumed from its transcript when it was not open): the chat at the task
 	open_tries_ = 0;
 	open_timer_.start(0.3, true, [this, session, prompt, tool, draft] {
-		claude::AgentView* v = view_of_session(session);
+		session::AgentView* v = view_of_session(session);
 		if (!v) {
 			if (++open_tries_ > 30) open_timer_.cancel();
 			return;
@@ -1273,9 +1296,9 @@ void Board::open_task(const Task& t, const std::string& draft) {
 		const auto& blocks = v->session().conversation().blocks();
 		int at = -1;
 		for (size_t i = 0; i < blocks.size(); ++i) {
-			const claude::Block& b = blocks[i];
+			const session::Block& b = blocks[i];
 			if (!tool.empty() && b.tool_id == tool) at = static_cast<int>(i);
-			else if (tool.empty() && !prompt.empty() && b.kind == claude::Block::Kind::User && b.text.starts_with(prompt)) at = static_cast<int>(i);
+			else if (tool.empty() && !prompt.empty() && b.kind == session::Block::Kind::User && b.text.starts_with(prompt)) at = static_cast<int>(i);
 		}
 		if (at < 0 && ++open_tries_ <= 30) return; // its transcript may still be on its way
 		open_timer_.cancel();
@@ -1353,11 +1376,14 @@ void Board::open_filter_menu(int which) {
 		items.emplace_back("", nullptr);
 		for (const auto& [a, n] : ranked(counts)) items.push_back(pick(a, [this, a] { agent_filter_ = a; }));
 	} else if (which == 3) {
-		std::set<std::string> engines = { "claude" };
-		for (const Live& l : live_) engines.insert(l.engine);
+		// the default engine, then every engine a task or a live session ran on
+		std::set<std::string> engines = { engine::Registry::get().default_id() };
+		for (const Task& t : history_) engines.insert(engine_of(t));
+		for (const Live& l : live_)
+			if (!l.engine.empty()) engines.insert(l.engine);
 		items.push_back(pick("All engines", [this] { filter_.engine.clear(); }));
 		items.emplace_back("", nullptr);
-		for (const std::string& e : engines) items.push_back(pick(e, [this, e] { filter_.engine = e; }));
+		for (const std::string& e : engines) items.push_back(pick(engine::Registry::get().short_name(e), [this, e] { filter_.engine = e; }));
 	} else {
 		items.push_back(pick("Any outcome", [this] { filter_.outcome = -1; }));
 		items.emplace_back("", nullptr);
@@ -1400,7 +1426,7 @@ void Board::update_tick() {
 			tick_timer_.cancel();
 			return;
 		}
-		const double now = claude::Activity::now();
+		const double now = session::Activity::now();
 		for (int i = 0; i < 2; ++i) {
 			std::vector<RichList::Row> rows = columns_[i]->rows();
 			for (RichList::Row& r : rows) {

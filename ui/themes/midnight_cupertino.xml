@@ -39,6 +39,7 @@
 	<Style Widget="Label" Class="drawer-title" Text="#E4E1E7" FontSize="19"/>
 	<Style Widget="Label" Class="group-title" Text="#AEAEB2" FontSize="11.5"/>
 	<Style Class="card" Background="#1E1E24" Panel="#1E1E24" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="12"/>
+	<Style Class="card selected" Background="#0A84FF29" Panel="#0A84FF29" BorderColor="#0A84FF73" BorderWidth="1" CornerRadius="12"/>
 	<Style Class="card-dim" Background="#E4E1E708" Panel="#E4E1E708" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="10"/>
 	<Style Class="card-unresolved" Background="#1E1E24" Panel="#1E1E24" BorderColor="#FFD60A8C" BorderWidth="1" CornerRadius="12"/>
 	<Style Class="hoverbar" Background="#26262D" Panel="#26262D" BorderColor="#FFFFFF24" BorderWidth="1" CornerRadius="7" ShadowColor="#000000BF" ShadowSize="8"/>
@@ -102,6 +103,16 @@
 	<Style Widget="Button" Class="ai" Background="#BF5AF21A" BorderColor="#BF5AF266" Foreground="#BF5AF2"/>
 	<Style Widget="Button" Class="ai" State="Hovered" Background="#BF5AF22E" Foreground="#BF5AF2"/>
 	<Style Widget="Button" Class="danger" Background="#FF453A1A" BorderColor="#FF453A66" Foreground="#FF453A"/>
+	<Style Widget="Button" Class="t-cyan" Foreground="#0A84FF"/>
+	<Style Widget="Button" Class="t-violet" Foreground="#BF5AF2"/>
+	<Style Widget="Button" Class="t-emerald" Foreground="#30D158"/>
+	<Style Widget="Button" Class="t-amber" Foreground="#FFD60A"/>
+	<Style Widget="Button" Class="t-red" Foreground="#FF453A"/>
+	<Style Widget="Button" Class="t-cyan" State="Flat" Foreground="#0A84FF"/>
+	<Style Widget="Button" Class="t-violet" State="Flat" Foreground="#BF5AF2"/>
+	<Style Widget="Button" Class="t-emerald" State="Flat" Foreground="#30D158"/>
+	<Style Widget="Button" Class="t-amber" State="Flat" Foreground="#FFD60A"/>
+	<Style Widget="Button" Class="t-red" State="Flat" Foreground="#FF453A"/>
 
 	<!-- fields: white (or recessed) with a hairline, the accent ring when focused -->
 	<Style Widget="TextInput" Background="#16161ABF" BorderColor="#FFFFFF24" BorderWidth="1" CornerRadius="6"/>

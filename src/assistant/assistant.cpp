@@ -3,8 +3,8 @@
 #include "app/editor_app.hpp"
 #include "app/editor_bridge.hpp"
 #include "assistant/assistant_model.hpp"
-#include "claude/agent_session.hpp"
-#include "claude/chat_view.hpp"
+#include "session/agent_session.hpp"
+#include "session/chat_view.hpp"
 #include "core/files.hpp"
 #include "core/log.hpp"
 #include "core/modal_panel.hpp"
@@ -21,9 +21,9 @@
 
 namespace ed {
 
-using claude::AgentSession;
-using claude::Block;
-using claude::ChatView;
+using session::AgentSession;
+using session::Block;
+using session::ChatView;
 
 namespace {
 
@@ -98,7 +98,9 @@ bool Assistant::build() {
 	chat_->set_placeholder("Ask about Odin: \"filtra no file explorer só as pastas da apuração\", \"abre o git merge da branch feature/x\", "
 						   "\"where do I set the default engine?\"");
 	chat_->speaker = [this] {
-		ChatView::Speaker s{ app_.icons().get("sparkle"), "Odin", "Assistant" };
+		// its own face: Odin's valknut on a violet disc, drawn from a 256 px texture (sharp at 32 pt on 2x screens)
+		const Rid face = app_.icons().get("odin-avatar");
+		ChatView::Speaker s{ face != R_INVALID_ID ? face : app_.icons().get("sparkle"), "Odin", "Assistant" };
 		s.r = 0.69f; // violet, as the assistant's sparkle
 		s.g = 0.32f;
 		s.b = 0.87f;
@@ -109,7 +111,7 @@ bool Assistant::build() {
 	};
 	chat_->on_answer_questions = [this](size_t block, std::vector<std::pair<std::string, std::string>> answers) {
 		if (!session_) return;
-		const claude::Conversation& c = session_->conversation();
+		const session::Conversation& c = session_->conversation();
 		if (block >= c.size() || c.blocks()[block].answer != Block::Answer::Pending) return;
 		session_->answer_questions(block, answers);
 		chat_->refresh();

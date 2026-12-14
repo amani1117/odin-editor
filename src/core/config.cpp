@@ -56,6 +56,7 @@ void Config::load_file(const fs::path& path) {
 	std::string section;
 	LspServerConfig* server = nullptr;
 	PanelConfig* panel = nullptr;
+	bool sessions_explorer = false, sessions_panel = false; // set by [sessions] (the old [claude] then loses)
 	size_t start = 0;
 	while (start <= text.size()) {
 		size_t end = text.find('\n', start);
@@ -106,10 +107,19 @@ void Config::load_file(const fs::path& path) {
 			else if (key == "path") font_path = value;
 			else if (key == "ligatures") ligatures = as_bool(value);
 			else if (key == "contrast") text_contrast = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.0f, 2.0f);
+		} else if (section == "sessions") {
+			if (key == "show_in_explorer") {
+				claude_show_in_explorer = as_bool(value);
+				sessions_explorer = true;
+			} else if (key == "integration_panel") {
+				claude_integration_panel = as_bool(value);
+				sessions_panel = true;
+			}
 		} else if (section == "claude") {
+			// the section's name before [sessions] (read still, never written; [sessions] wins in the same file).
 			// (auto_link_roots of an older version is ignored)
-			if (key == "show_in_explorer") claude_show_in_explorer = as_bool(value);
-			else if (key == "integration_panel") claude_integration_panel = as_bool(value);
+			if (key == "show_in_explorer" && !sessions_explorer) claude_show_in_explorer = as_bool(value);
+			else if (key == "integration_panel" && !sessions_panel) claude_integration_panel = as_bool(value);
 		} else if (section == "sidebar") {
 			if (key == "order") sidebar_order = array(raw);
 			else if (key == "hidden") sidebar_hidden = array(raw);
@@ -154,6 +164,7 @@ void Config::load_file(const fs::path& path) {
 				it->client_fs = as_bool(value);
 				it->has_client_fs = true;
 			} else if (key == "model") it->model = value;
+			else if (key == "permission_mode") it->permission_mode = value;
 		} else if (section == "team") {
 			if (key == "orchestrator" && (value == "auto" || value == "claude-md" || value == "maestro")) team_orchestrator = value;
 			else if (key == "review_model" && !value.empty()) team_review_model = value;
@@ -196,6 +207,7 @@ std::vector<engine::EngineOverride> Config::engine_overrides() const {
 		o.name = e.name;
 		o.command = e.command;
 		o.model = e.model;
+		o.permission_mode = e.permission_mode;
 		o.args = e.args;
 		o.env = e.env;
 		o.has_args = e.has_args;
@@ -243,7 +255,7 @@ bool Config::write_default(const Config& c) {
 		"keymap_mode = \"{}\"   # default, vim, emacs\n\n"
 		"[font]\nsize = {}\nligatures = true   # -> != === drawn as one sign (fonts with calt / liga: Fira Code, JetBrains Mono)\n# path = \"/path/to/font.ttf\"\n\n"
 		"[performance]\nmax_file_size_kb = {}\n# files and folders the workspace index keeps (big monorepos: raise it)\nmax_index_entries = {}\n\n"
-		"[claude]\nshow_in_explorer = true   # the explorer's \"Claude\" group: projects the sessions work in\n\n"
+		"[sessions]\nshow_in_explorer = true   # the explorer's session places: projects the sessions work in\n\n"
 		"# [[lsp.servers]]\n# id = \"clangd\"\n# command = \"clangd\"\n# args = []\n# languages = [\"c\", \"cpp\"]\n\n"
 		"# A sidebar panel drawn from a JSON file another program writes (README: External panels);\n"
 		"# its actions run `action` + <action id> <item id>.\n"

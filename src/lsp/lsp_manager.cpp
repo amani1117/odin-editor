@@ -1053,13 +1053,19 @@ void LspManager::show_locations(const Json& result, const std::string& label, bo
 				else files::read(r.path, text);
 				lines = std::make_shared<lsp::TextLines>(std::move(text));
 			}
-			const auto from = lsp::position_from_json(r.start, *lines, utf8);
+			auto from = lsp::position_from_json(r.start, *lines, utf8);
 			const auto to = lsp::position_from_json(r.end, *lines, utf8);
 			lsp::Location row;
 			row.path = r.path;
+			row.length = to.line == from.line ? std::max(0, to.column - from.column) : 0;
+			// a file the server indexed before it was edited: the place moved with its lines
+			if (!subject.empty()) {
+				const lsp::LineColumn settled = lsp::settle_on_word(*lines, from, subject);
+				if (settled.line != from.line || settled.column != from.column) row.length = static_cast<int>(subject.size());
+				from = settled;
+			}
 			row.line = from.line;
 			row.column = from.column;
-			row.length = to.line == from.line ? std::max(0, to.column - from.column) : 0;
 			row.text = std::string(lines->line(from.line));
 			rows->push_back(std::move(row));
 		}

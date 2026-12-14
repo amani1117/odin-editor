@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
 				"Usage: odin-editor [folder | file | ssh://host/path ...]\n\n"
 				"  --help, -h            this help\n"
 				"  --version             the version (and the remote protocol)\n"
-				"  --mcp                 the MCP server Claude Code starts (the editor's tools)\n"
+				"  --mcp                 the MCP server the AI engine starts (the editor's tools)\n"
 				"  --remote-server       the remote development server (on a host; stdin / stdout)\n"
 				"  --daemon              the routines' background service\n"
 				"  --daemon-status       whether it runs, its routines\n"
@@ -103,9 +103,15 @@ int main(int argc, char** argv) {
 	// crash reports (<config>/logs/crashes), <config>/logs/odin.log, Sentry with consent
 	ed::crash_upload::start_process("editor", "odin");
 	int code = 0;
-	{
+	try {
 		ed::EditorApp app;
 		code = app.run(static_cast<int>(rest.size()) - 1, rest.data());
+	} catch (const std::exception& e) {
+		// what reaches here ends the editor: its type and message go into the crash report (the
+		// std::terminate handler writes it, Sentry with consent). The editor's boundaries (commands,
+		// UI tasks, timers, workers: crash::guarded) report theirs without ending it.
+		ed::crash::note_fatal(ed::crash::exception_text(e));
+		throw;
 	}
 	ed::crash_upload::end_process();
 	return code;

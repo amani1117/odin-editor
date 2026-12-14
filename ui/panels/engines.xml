@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Engines window (src/engine/engines_window.cpp), in a modal: a tab per engine, then the
+  selected engine's setup (engine/engine_setup): status, models, MCP servers, agents, skills,
+  what Odin installs into it, the permission mode its new sessions start in. The sections are
+  built by the code (a section the engine does not have is left out).
+-->
+<VBox Spacing="8" Slot.Padding="12,6,12,10">
+	<HBox Spacing="6">
+		<HBox Name="eng.tabs" Spacing="6"/>
+		<Spacer Slot.Fill="1"/>
+		<Button Name="eng.refresh" Style="Flat" Tooltip="Read this engine's setup again (its files, its CLI) and ask it for its models">↻ Refresh</Button>
+	</HBox>
+	<ScrollBox Slot.Fill="1">
+		<VBox Name="eng.body" Spacing="10" Slot.Padding="0,0,10,0"/>
+	</ScrollBox>
+	<HBox Spacing="8">
+		<Label Name="eng.status" Class="muted" FontSize="12" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">Changes go through each tool's own CLI · Esc</Label>
+	</HBox>
+</VBox>

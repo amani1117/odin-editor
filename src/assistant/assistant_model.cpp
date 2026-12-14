@@ -12,7 +12,7 @@ bool is_assistant_key(std::string_view key) { return key.starts_with(kKeyPrefix)
 
 const std::vector<std::string>& view_names() {
 	static const std::vector<std::string> names = { "pipelines", "merge_requests", "containers", "run", "board", "background", "inbox",
-		"routines", "team", "flows", "hub", "connectors", "skills", "search", "explorer", "git", "terminal", "settings", "settings:<section>", "shortcuts", "sessions" };
+		"routines", "team", "flows", "hub", "engines", "mcp_servers", "connectors", "skills", "search", "explorer", "git", "terminal", "settings", "settings:<section>", "shortcuts", "sessions" };
 	return names;
 }
 
@@ -54,7 +54,7 @@ std::string system_prompt(const PromptContext& c) {
 		 "them: ask the user which.\n"
 		 "- open_workspace {name? | path?}: opens a folder / workspace (a known one by its name, or a path); without arguments it "
 		 "lists the known workspaces.\n"
-		 "- open_view {name}: pipelines, merge_requests, containers, run, board, background, inbox, routines, team, flows, hub, search, "
+		 "- open_view {name}: pipelines, merge_requests, containers, run, board, background, inbox, routines, team, flows, hub, engines, search, "
 		 "explorer, git, terminal, sessions, shortcuts, settings or settings:<section> (editor, appearance, keymap, shortcuts, files, "
 		 "git, ai, claude, panels, remote, privacy, account).\n"
 		 "- open_file {path, line?, line_end?}: a file at a line.\n"
@@ -74,7 +74,11 @@ std::string system_prompt(const PromptContext& c) {
 		 "model?}, add_agent / remove_agent {stage, agent}, add_stage {name, agents, engine?, model?, after?}, remove_stage, "
 		 "rename_stage {stage, to}, move_stage, set_stage {stage, engine?, model?, agents?, loop_with?, max_rounds?}, set_vocab, set. "
 		 "A stage runs on ONE engine / model: two reviewers on two engines are two stages.\n"
-		 "teammate_set, teammate_create and workflow_set show the user a card with the diff and wait for Apply / Cancel (the result "
+		 "- engine_setup_get {engine}: one engine's OWN setup (its MCP servers, its agents and skills, Odin's plugin / MCP server in it, "
+		 "the permission mode its new sessions start in). engine_mcp_add {engine, name, command (or URL), args?, env?, scope?} / "
+		 "engine_mcp_remove {engine, name}: change its MCP servers through its own CLI (Claude, Codex, Antigravity, Kiro; OpenCode and "
+		 "the Gemini CLI are read only). The Engines window (open_view engines) shows the same.\n"
+		 "teammate_set, teammate_create, workflow_set, engine_mcp_add and engine_mcp_remove show the user a card with the diff and wait for Apply / Cancel (the result "
 		 "tells which); the user can Undo after. Do not ask for confirmation in the chat first: call the tool, the card asks. Read "
 		 "(team_list / workflow_get) before changing, so names and stages are right. \"No/na etapa de review\", \"in the review\" = the "
 		 "workflow's stage, not the bot itself.\n\n";
@@ -116,7 +120,7 @@ std::string odin_tool(std::string_view name) {
 const std::vector<std::string>& expected_tools() {
 	static const std::vector<std::string> tools = { "editor_state", "open_file", "search_scope_get", "search_scope_set", "editor_commands",
 		"run_editor_command", "open_git", "open_view", "open_workspace", "team_list", "engines_list", "teammate_set", "teammate_create",
-		"workflow_get", "workflow_set" };
+		"workflow_get", "workflow_set", "engine_setup_get", "engine_mcp_add", "engine_mcp_remove" };
 	return tools;
 }
 
@@ -162,16 +166,17 @@ ToolCheck check_tools(const std::vector<ServerReport>& servers, bool reported) {
 bool auto_allowed(std::string_view tool_name) {
 	// team_list / engines_list / workflow_get read; teammate_set / teammate_create / workflow_set ask the user
 	// themselves (a card in the drawer with the diff: one approval, not two)
-	static constexpr std::array<std::string_view, 23> kAllowed = { "editor_state", "editor_commands", "search_scope_get", "open_file",
+	static constexpr std::array<std::string_view, 26> kAllowed = { "editor_state", "editor_commands", "search_scope_get", "open_file",
 		"open_view", "open_git", "open_workspace", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail",
-		"mr_threads", "delegation_status", "queue_status", "team_list", "engines_list", "workflow_get", "teammate_set", "teammate_create", "workflow_set" };
+		"mr_threads", "delegation_status", "queue_status", "team_list", "engines_list", "workflow_get", "teammate_set", "teammate_create", "workflow_set",
+		"engine_setup_get", "engine_mcp_add", "engine_mcp_remove" };
 	const std::string tool = odin_tool(tool_name);
 	return !tool.empty() && std::find(kAllowed.begin(), kAllowed.end(), tool) != kAllowed.end();
 }
 
 bool asks_itself(std::string_view tool_name) {
 	const std::string tool = odin_tool(tool_name);
-	return tool == "teammate_set" || tool == "teammate_create" || tool == "workflow_set";
+	return tool == "teammate_set" || tool == "teammate_create" || tool == "workflow_set" || tool == "engine_mcp_add" || tool == "engine_mcp_remove";
 }
 
 bool dangerous_command(std::string_view id, std::string_view title) {

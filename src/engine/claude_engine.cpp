@@ -1,8 +1,9 @@
 #include "engine/claude_engine.hpp"
 
-#include "claude/agent_protocol.hpp"
-#include "claude/attachments.hpp"
-#include "claude/claude_model.hpp"
+#include "session/agent_protocol.hpp"
+#include "session/attachments.hpp"
+#include "session/session_model.hpp"
+#include "core/brand.hpp"
 #include "core/files.hpp"
 #include "core/log.hpp"
 #include "core/process.hpp"
@@ -38,6 +39,7 @@ struct ClaudeEngineSession::Inbox {
 
 struct ClaudeEngineSession::Impl {
 	ClaudeEngineSession* self = nullptr;
+	EngineProfile profile;
 	std::unique_ptr<Process> process;
 	std::shared_ptr<Inbox> inbox;
 	std::shared_ptr<bool> alive = std::make_shared<bool>(true);
@@ -55,7 +57,7 @@ struct ClaudeEngineSession::Impl {
 		if (!process) return;
 		const std::string id = next_request_id();
 		requests[id] = { request["subtype"].as_string(), server };
-		write(claude::control_request_line(id, std::move(request)));
+		write(session::control_request_line(id, std::move(request)));
 	}
 	void control_answer(const std::string& subtype, const std::string& server, const Json& response, std::vector<Event>& out);
 	void write(const std::string& line) {
@@ -63,7 +65,7 @@ struct ClaudeEngineSession::Impl {
 		// what the editor sends Claude Code's control channel: in the log, to diagnose a lost prompt
 		if (line.starts_with("{\"type\":\"control_")) {
 			if (const auto value = Json::parse(line); value)
-				if (const std::string text = claude::control_log_line("out", *value); !text.empty()) log::info(text);
+				if (const std::string text = session::control_log_line("out", *value); !text.empty()) log::info(text);
 		}
 		process->write(line);
 	}
@@ -71,7 +73,10 @@ struct ClaudeEngineSession::Impl {
 	void handle(std::string_view text, std::vector<Event>& out);
 };
 
-ClaudeEngineSession::ClaudeEngineSession() : impl_(std::make_unique<Impl>()) { impl_->self = this; }
+ClaudeEngineSession::ClaudeEngineSession(EngineProfile profile) : impl_(std::make_unique<Impl>()) {
+	impl_->self = this;
+	impl_->profile = std::move(profile);
+}
 
 ClaudeEngineSession::~ClaudeEngineSession() {
 	*impl_->alive = false;
@@ -98,12 +103,17 @@ bool ClaudeEngineSession::start(const StartParams& params) {
 			if (inbox->scheduled) return;
 			inbox->scheduled = true;
 		}
-		post_ui([impl, alive] {
+		post_events([impl, alive] {
 			if (const auto a = alive.lock(); a && *a) impl->drain();
 		});
 	};
-	std::vector<std::string> argv = claude::agent_argv(params.resume_id, params.model, params.permission_mode, params.agents_file,
+	std::vector<std::string> argv = session::agent_argv(params.resume_id, params.model, params.permission_mode, params.agents_file,
 		params.native_agent.empty() ? params.agent : params.native_agent); // a bot run as another Claude Code agent (its persona)
+	// the profile's command and arguments ([ai.engines.claude]), unless ODIN_CLAUDE_CMD overrides it (tests, a wrapper)
+	if (const char* override_cmd = brand::env(session::kCommandEnv); !(override_cmd && *override_cmd) && im.profile.kind == EngineKind::Claude)
+		apply_profile_command(im.profile, argv);
+	std::vector<std::string> env = params.extra_env;
+	env.insert(env.end(), im.profile.env.begin(), im.profile.env.end());
 	if (!params.system_prompt.empty()) {
 		argv.push_back("--append-system-prompt");
 		argv.push_back(params.system_prompt);
@@ -175,7 +185,7 @@ bool ClaudeEngineSession::start(const StartParams& params) {
 			}
 			schedule();
 		},
-		params.extra_env, [inbox](std::string_view chunk) {
+		env, [inbox](std::string_view chunk) {
 			std::lock_guard lock(inbox->mutex);
 			inbox->errors.append(chunk);
 			if (inbox->errors.size() > 8192) inbox->errors.erase(0, inbox->errors.size() - 8192);
@@ -183,7 +193,7 @@ bool ClaudeEngineSession::start(const StartParams& params) {
 	if (!im.process) return false;
 	// the host's handshake: models, the permission mode in use, commands
 	im.init_request = im.next_request_id();
-	im.write(claude::control_request_line(im.init_request, Json::object({ { "subtype", "initialize" }, { "hooks", Json() }, { "perTaskStopAffordance", Json(true) } })));
+	im.write(session::control_request_line(im.init_request, Json::object({ { "subtype", "initialize" }, { "hooks", Json() }, { "perTaskStopAffordance", Json(true) } })));
 	return true;
 }
 
@@ -223,7 +233,7 @@ void ClaudeEngineSession::Impl::handle(std::string_view text, std::vector<Event>
 	const Json& line = *value;
 	const std::string& type = line["type"].as_string();
 	// what Claude Code's control channel brings (a prompt, its withdrawal, an answer): in the log
-	if (type.starts_with("control_")) log::info(claude::control_log_line("in", line));
+	if (type.starts_with("control_")) log::info(session::control_log_line("in", line));
 	if (type == "control_response") {
 		const Json& response = line["response"];
 		// a title asked for (generate_session_title): {"title": "..."}; an error: no title
@@ -341,30 +351,30 @@ void ClaudeEngineSession::stop() {
 	if (impl_->process) impl_->process->terminate();
 }
 
-void ClaudeEngineSession::send(const std::string& text, const std::vector<claude::ImageAttachment>& images) {
-	impl_->write(claude::user_message_line(text, images));
+void ClaudeEngineSession::send(const std::string& text, const std::vector<session::ImageAttachment>& images) {
+	impl_->write(session::user_message_line(text, images));
 }
 
 void ClaudeEngineSession::interrupt() {
 	if (!running()) return;
-	impl_->write(claude::control_request_line(impl_->next_request_id(), Json::object({ { "subtype", "interrupt" } })));
+	impl_->write(session::control_request_line(impl_->next_request_id(), Json::object({ { "subtype", "interrupt" } })));
 }
 
 // Claude Code's control request "stop_task" {task_id}: one background command or subagent stops
 void ClaudeEngineSession::stop_task(const std::string& task_id) {
 	if (!running() || task_id.empty()) return;
-	impl_->write(claude::control_request_line(impl_->next_request_id(), Json::object({ { "subtype", "stop_task" }, { "task_id", Json(task_id) } })));
+	impl_->write(session::control_request_line(impl_->next_request_id(), Json::object({ { "subtype", "stop_task" }, { "task_id", Json(task_id) } })));
 }
 
 void ClaudeEngineSession::set_model(const std::string& model) {
 	if (running())
-		impl_->write(claude::control_request_line(impl_->next_request_id(), Json::object({ { "subtype", "set_model" }, { "model", Json(model) } })));
+		impl_->write(session::control_request_line(impl_->next_request_id(), Json::object({ { "subtype", "set_model" }, { "model", Json(model) } })));
 }
 
 void ClaudeEngineSession::set_permission_mode(const std::string& mode) {
 	if (running())
 		impl_->write(
-			claude::control_request_line(impl_->next_request_id(), Json::object({ { "subtype", "set_permission_mode" }, { "mode", Json(mode) } })));
+			session::control_request_line(impl_->next_request_id(), Json::object({ { "subtype", "set_permission_mode" }, { "mode", Json(mode) } })));
 }
 
 // Claude Code's control request "rename_session" {title, source: "host"}: it writes the name to the
@@ -372,7 +382,7 @@ void ClaudeEngineSession::set_permission_mode(const std::string& mode) {
 // a session_title_changed message. The editor never writes transcripts.
 void ClaudeEngineSession::rename(const std::string& title) {
 	if (!running() || title.empty()) return;
-	impl_->write(claude::control_request_line(impl_->next_request_id(),
+	impl_->write(session::control_request_line(impl_->next_request_id(),
 		Json::object({ { "subtype", "rename_session" }, { "title", Json(title) }, { "source", "host" } })));
 }
 
@@ -383,23 +393,23 @@ bool ClaudeEngineSession::generate_title(const std::string& description, bool pe
 	if (!running() || description.empty()) return false;
 	const std::string id = impl_->next_request_id();
 	impl_->title_requests[id] = persist;
-	impl_->write(claude::control_request_line(id,
+	impl_->write(session::control_request_line(id,
 		Json::object({ { "subtype", "generate_session_title" }, { "description", Json(description) }, { "persist", Json(persist) } })));
 	return true;
 }
 
 void ClaudeEngineSession::answer_permission(const std::string& request_id, bool allow, bool always, const std::string& input_json,
 	const std::string& suggestions_json, const std::string& deny_message) {
-	impl_->write(claude::permission_response_line(request_id, allow, input_json, suggestions_json, always, deny_message));
+	impl_->write(session::permission_response_line(request_id, allow, input_json, suggestions_json, always, deny_message));
 }
 
 void ClaudeEngineSession::answer_elicitation(const std::string& request_id, bool accept, const std::string& schema_json) {
-	impl_->write(claude::elicitation_response_line(request_id, accept, schema_json));
+	impl_->write(session::elicitation_response_line(request_id, accept, schema_json));
 }
 
 void ClaudeEngineSession::answer_questions(const std::string& request_id, const std::string& input_json,
 	const std::vector<std::pair<std::string, std::string>>& answers) {
-	impl_->write(claude::question_response_line(request_id, input_json, answers));
+	impl_->write(session::question_response_line(request_id, input_json, answers));
 }
 
 // The answers of the control requests `ask` sent: events for the UI
@@ -536,13 +546,13 @@ fs::path remote_projects_dir(const remote::Split& at) {
 
 fs::path ClaudeHistory::sessions_dir(const fs::path& cwd) const {
 	if (const std::optional<remote::Split> at = remote::split_path(cwd)) return remote_projects_dir(*at);
-	return claude::projects_dir(cwd);
+	return session::projects_dir(cwd);
 }
 fs::path ClaudeHistory::transcript(const fs::path& cwd, const std::string& id) const {
 	const fs::path dir = sessions_dir(cwd);
 	return dir.empty() ? fs::path() : dir / (id + ".jsonl");
 }
-fs::path ClaudeHistory::root() const { return claude::claude_home() / "projects"; }
+fs::path ClaudeHistory::root() const { return session::claude_home() / "projects"; }
 fs::path ClaudeHistory::subagents_dir(const fs::path& session_transcript) const {
 	return session_transcript.parent_path() / session_transcript.stem() / "subagents";
 }
@@ -562,10 +572,10 @@ bool ClaudeIntegration::outdated() const { return panels::integration_outdated(p
 fs::path ClaudeIntegration::events_log() const { return panels::events_log(); }
 
 bool ClaudeEngine::available() const {
-	if (available_ < 0) available_ = Process::which("claude").empty() ? 0 : 1;
+	if (available_ < 0) available_ = Process::which(profile_.command.empty() ? std::string("claude") : profile_.command).empty() ? 0 : 1;
 	return available_ == 1;
 }
-std::unique_ptr<EngineSession> ClaudeEngine::new_session() { return std::make_unique<ClaudeEngineSession>(); }
+std::unique_ptr<EngineSession> ClaudeEngine::new_session() { return std::make_unique<ClaudeEngineSession>(profile_); }
 std::vector<Command> ClaudeEngine::builtin_commands() const { return slash::claude_builtin(); }
 
 // ---------------------------------------------------------------------------

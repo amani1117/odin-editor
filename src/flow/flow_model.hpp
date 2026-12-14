@@ -189,7 +189,7 @@ Graph graph_from_json(const Json& json);
 // <dir>/<session>.json (the session key made a file name)
 fs::path graph_file(const fs::path& dir, std::string_view session);
 
-// What a session reports of its side work (claude/activity's SideTask, the parts the graph needs):
+// What a session reports of its side work (session/activity's SideTask, the parts the graph needs):
 // a subagent / background agent of the session becomes a node spawned by the session (or by the
 // agent that started it), with its state, tokens and report.
 struct AgentEvent {
@@ -248,6 +248,7 @@ struct Handoff {
 	Vocabulary vocab;
 	bool user_vocab = false;                 // the words are the user's (their CLAUDE.md)
 	std::string rules, rules_source;         // the project's rules for a non-Claude engine (CLAUDE.md), where they come from
+	std::string skills;                      // its skills on its engine (team::skills_handoff), "" none
 	std::string report;                      // the report it asks for: "full", "light", "" auto (light_report)
 	bool worktree = false;                   // it works in a worktree of its own (code work: the full report)
 };
@@ -315,6 +316,7 @@ struct PackageInput {
 	std::string since_last_round;            // a loop's later round: the diff stat since its last round
 	std::string notebook;                    // the notebook so far (trimmed here)
 	std::string rules, rules_source;         // the project's rules, for a non-Claude engine
+	std::string skills;                      // the step's bot's skills on its engine (team::skills_handoff), "" none
 	Vocabulary vocab;
 	bool user_vocab = false;
 	int round = 1;
@@ -372,6 +374,10 @@ struct ModelOption {
 // whose value / label contains it as a word ("fable" -> "claude-fable-5-2"); "" with `error` (the
 // models there are) when none matches. An empty list (not known yet) takes `wanted` as is.
 std::string resolve_model(std::string_view wanted, const std::vector<ModelOption>& models, std::string& error);
+// the engine whose models are listed (and probed) for `asked`: it as is, the default one when "".
+// "claude" stays "claude": a session started with "" runs the DEFAULT engine (engine::Registry), so
+// the probe passes this id unchanged, never the records' "" for Claude.
+std::string models_engine(std::string_view asked, std::string_view default_id);
 
 // ---------------------------------------------------------------------------
 //  The Flow tab's team strip and cards (what the view draws, decided here)

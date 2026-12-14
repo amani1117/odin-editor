@@ -87,11 +87,11 @@ void test_mcp_protocol() {
 	// tools/list: the tools, each with an object input schema
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"));
 	const Json tools = r["result"]["tools"]; // a copy: r is reassigned below
-	CHECK(tools.size() == 52); // 29 + delegate, delegation_status, delegation_result, delegation_cancel, run_flow (src/flow) + message_agent, reply, inbox_agent, queue_task, queue_status (src/agentmsg) + search_scope_get, search_scope_set, editor_commands, run_editor_command, open_git, open_view, open_workspace + team_list, engines_list, teammate_set, teammate_create, workflow_get, workflow_set (the app: src/assistant)
+	CHECK(tools.size() == 55); // 29 + delegate, delegation_status, delegation_result, delegation_cancel, run_flow (src/flow) + message_agent, reply, inbox_agent, queue_task, queue_status (src/agentmsg) + search_scope_get, search_scope_set, editor_commands, run_editor_command, open_git, open_view, open_workspace + team_list, engines_list, teammate_set, teammate_create, workflow_get, workflow_set (the app: src/assistant) + engine_setup_get, engine_mcp_add, engine_mcp_remove (src/engine/engine_setup)
 	// the tool list is pinned with the plugin's version: a tool added or removed -> raise
 	// kPluginVersion too (an installed plugin is then updated quietly at startup, so the terminal's
 	// Claude and the sessions get the new list) and the count above
-	CHECK(std::string(ed::panels::kPluginVersion) == "2.2.0");
+	CHECK(std::string(ed::panels::kPluginVersion) == "2.3.0");
 	std::vector<std::string> names;
 	for (const Json& t : tools.items()) {
 		names.push_back(t["name"].as_string());
@@ -143,8 +143,19 @@ void test_mcp_protocol() {
 			CHECK(t["inputSchema"]["properties"]["ops"]["type"].as_string() == "array" && t["inputSchema"]["properties"]["stages"]["type"].as_string() == "array");
 		}
 	}
-	for (const char* n : { "team_list", "engines_list", "teammate_set", "teammate_create", "workflow_get", "workflow_set" })
+	for (const char* n : { "team_list", "engines_list", "teammate_set", "teammate_create", "workflow_get", "workflow_set", "engine_setup_get", "engine_mcp_add", "engine_mcp_remove" })
 		CHECK(std::find(names.begin(), names.end(), n) != names.end());
+	// an engine's own setup: read; MCP servers added / removed (the user approves first)
+	for (const Json& t : tools.items()) {
+		const std::string n = t["name"].as_string();
+		if (n == "engine_setup_get") CHECK(t["annotations"]["readOnlyHint"].as_bool() && t["inputSchema"]["required"][0].as_string() == "engine");
+		if (n == "engine_mcp_add") CHECK(!t["annotations"]["readOnlyHint"].as_bool() && t["inputSchema"]["required"].size() == 3 && t["inputSchema"]["properties"]["args"]["type"].as_string() == "array");
+		if (n == "engine_mcp_remove") CHECK(!t["annotations"]["readOnlyHint"].as_bool() && t["inputSchema"]["required"].size() == 2);
+		// the skills a bot relies on (checked against its engine's)
+		if (n == "teammate_set" || n == "teammate_create") CHECK(t["inputSchema"]["properties"]["skills"]["type"].as_string() == "array");
+	}
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":62,"method":"tools/call","params":{"name":"engine_mcp_add","arguments":{"engine":"codex","name":"fs","command":"npx","args":["-y","x"]}}})"));
+	CHECK(editor.last_method == "engine_mcp_add" && editor.last_params["args"].size() == 2 && editor.last_params["session"].as_string() == "s-1");
 	// "substitui o Revi pelo agy no review": the ops go to the editor as given, with the session
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":60,"method":"tools/call","params":{"name":"workflow_set","arguments":{"ops":[{"op":"replace_agent","stage":"review","agent":"Revi","engine":"agy"}]}}})"));
 	CHECK(editor.last_method == "workflow_set" && editor.last_params["ops"][0]["engine"].as_string() == "agy" && editor.last_params["session"].as_string() == "s-1");
@@ -398,6 +409,21 @@ void test_plugin_files() {
 	CHECK(!ed::panels::cli_lists(listed, "claude-plugins"));
 	CHECK(ed::panels::cli_lists("* odin (/home/me/.config/odin/claude-plugin)\n", "odin"));
 	CHECK(!ed::panels::cli_lists("  odin-tools\n    Source: Directory (/x/odin/y)\n", "odin"));
+	// Odin's integration offered once per place ("" this computer, a host's key) and engine
+	{
+		using ed::panels::integration_offered, ed::panels::with_integration_offered;
+		std::string offers = with_integration_offered("", "", "codex");
+		CHECK(offers == "\tcodex\n");
+		CHECK(integration_offered(offers, "", "codex") && !integration_offered(offers, "", "kiro"));
+		CHECK(!integration_offered(offers, "ssh:dev", "codex"));
+		offers = with_integration_offered(offers, "ssh:dev", "codex");
+		CHECK(integration_offered(offers, "ssh:dev", "codex") && integration_offered(offers, "", "codex"));
+		CHECK(with_integration_offered(offers, "ssh:dev", "codex") == offers); // not twice
+		CHECK(with_integration_offered(offers, "", "") == offers);             // no engine: nothing
+		CHECK(!integration_offered(offers, "", "code")); // a whole line, not a prefix
+		CHECK(integration_offered("x\tagy\r\n", "x", "agy"));            // written on Windows
+		CHECK(with_integration_offered("\tagy", "", "kiro") == "\tagy\n\tkiro\n");
+	}
 	CHECK(script.find("current.json") != std::string::npos);
 	// an old install (or one from another folder) is updated
 	ed::panels::IntegrationState state;

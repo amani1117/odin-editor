@@ -1,6 +1,6 @@
 // The engine choice of a new session (the folder sheet's segmented control) and of Settings'
 // "Default engine" popup, as state: which engines, in which order, which one is picked and what
-// each says of itself. Pure (unit tested); claude/folder_picker and app/settings_modal draw it.
+// each says of itself. Pure (unit tested); session/folder_picker and app/settings_modal draw it.
 #pragma once
 
 #include "engine/engine_catalog.hpp"

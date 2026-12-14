@@ -17,7 +17,7 @@ namespace ed {
 class EditorApp;
 class ModalPanel;
 class RichList;
-namespace claude {
+namespace session {
 class ChatView;
 class Conversation;
 }
@@ -49,8 +49,8 @@ private:
 	EditorApp& app_;
 	std::unique_ptr<ModalPanel> modal_;
 	std::unique_ptr<RichList> table_;
-	std::unique_ptr<claude::Conversation> conv_;
-	std::unique_ptr<claude::ChatView> view_;
+	std::unique_ptr<session::Conversation> conv_;
+	std::unique_ptr<session::ChatView> view_;
 	Rid root_ = R_INVALID_ID, filter_ = R_INVALID_ID, info_ = R_INVALID_ID, html_box_ = R_INVALID_ID, table_box_ = R_INVALID_ID;
 	Rid browser_ = R_INVALID_ID, as_text_ = R_INVALID_ID, copy_ = R_INVALID_ID;
 	fs::path path_;

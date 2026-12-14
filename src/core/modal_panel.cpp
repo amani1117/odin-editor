@@ -14,6 +14,7 @@
 namespace ed {
 
 std::vector<ModalPanel*> ModalPanel::all_;
+unsigned long long ModalPanel::opened_seq_ = 0;
 std::vector<std::pair<const void*, std::function<bool()>>> ModalPanel::escape_hooks_;
 
 void ModalPanel::add_escape_hook(const void* owner, std::function<bool()> hook) {
@@ -277,6 +278,7 @@ void ModalPanel::raise() {
 
 void ModalPanel::open(bool pin) {
 	if (box_ == R_INVALID_ID) return;
+	opened_at_ = ++opened_seq_;
 	// one unpinned panel at a time: the one open gives way
 	for (ModalPanel* other : all_) {
 		if (other != this && other->visible_ && !other->pinned_) other->close();
@@ -408,6 +410,7 @@ bool ModalPanel::on_window_event(Rid window, const REvent& event) {
 		}
 	}
 	if (event.type == R_EVENT_KEY_DOWN && event.key == R_KEY_ESCAPE && !Rwindow_has_popup(window)) {
+		// (Mod+W: close_front, which closes a pinned one too)
 		// a drawer of a view (the changes drawer) first: it floats over everything
 		for (auto it = escape_hooks_.rbegin(); it != escape_hooks_.rend(); ++it) {
 			if (it->second && it->second()) return true;
@@ -436,6 +439,26 @@ bool ModalPanel::on_window_event(Rid window, const REvent& event) {
 		}
 	}
 	return false;
+}
+
+bool ModalPanel::close_front(Rid window) {
+	for (auto it = escape_hooks_.rbegin(); it != escape_hooks_.rend(); ++it) {
+		if (it->second && it->second()) return true;
+	}
+	const Rid focused = Rwindow_get_focused_widget(window);
+	for (auto it = all_.rbegin(); it != all_.rend(); ++it) {
+		if ((*it)->visible_ && (*it)->contains(focused)) {
+			(*it)->close();
+			return true;
+		}
+	}
+	ModalPanel* last = nullptr;
+	for (ModalPanel* m : all_) {
+		if (m->visible_ && (!last || m->opened_at_ > last->opened_at_)) last = m;
+	}
+	if (!last) return false;
+	last->close();
+	return true;
 }
 
 } // namespace ed

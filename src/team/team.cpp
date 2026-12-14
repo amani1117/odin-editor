@@ -1,18 +1,21 @@
 #include "team/team.hpp"
 #include "core/brand.hpp"
 #include "engine/engine.hpp"
-#include "claude/claude_model.hpp"
-#include "claude/text_fit.hpp"
-#include "claude/activity.hpp"
+#include "engine/engine_quick.hpp"
+#include "session/session_model.hpp"
+#include "session/text_fit.hpp"
+#include "session/activity.hpp"
 
 #include "app/editor_app.hpp"
-#include "claude/agent_protocol.hpp"
+#include "session/agent_protocol.hpp"
 #include "core/assets.hpp"
 #include "core/files.hpp"
 #include "core/json.hpp"
 #include "core/process.hpp"
 #include "core/raven.hpp"
 #include "core/toast.hpp"
+#include "engine/engine_setup.hpp"
+#include "hub/hub.hpp"
 #include "panels/claude_integration.hpp"
 #include "team/mascot_png.hpp"
 #include "team/team_window.hpp"
@@ -36,12 +39,10 @@ std::string runs_on(const team::Teammate& t) {
 	if (!t.model.empty()) out += (out.empty() ? "" : " \xC2\xB7 ") + t.model;
 	return out;
 }
-// whose configuration the team reads: the default engine when it has one of its own (Claude Code,
-// Kiro), else Claude Code's (Codex, Gemini, OpenCode: the user's Claude agents stay the team)
-engine::Engine& config_engine() {
-	engine::Engine& e = engine::Registry::get().engine();
-	return e.config().config_dir(files::home()).empty() ? engine::Registry::get().engine("claude") : e;
-}
+// whose configuration the team reads: the engine in use's (its own agents, skills, MCP servers and
+// instructions, as its engine::Setup knows them), whatever engine that is
+std::string config_id() { return engine::Registry::get().engine().id(); }
+std::shared_ptr<const engine::Setup> config_setup() { return engine::setup_of(config_id()); }
 } // namespace
 
 namespace {
@@ -66,8 +67,8 @@ std::vector<fs::path> md_files(const fs::path& dir) {
 	std::vector<fs::path> out;
 	std::error_code error;
 	if (!fs::is_directory(dir, error)) return out;
-	for (const auto& e : fs::directory_iterator(dir, error)) {
-		if (e.path().extension() == ".md" && !e.path().filename().string().ends_with(".memory.md")) out.push_back(e.path());
+	for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
+		if (it->path().extension() == ".md" && !it->path().filename().string().ends_with(".memory.md")) out.push_back(it->path());
 	}
 	std::sort(out.begin(), out.end());
 	return out;
@@ -81,7 +82,7 @@ Team::Team(EditorApp& app) : app_(app) {
 	// the chat's agent cards name the teammate ("Revi · Review PlanService")
 	static Team* self = nullptr;
 	self = this;
-	claude::set_agent_namer([](std::string_view type) -> std::string {
+	session::set_agent_namer([](std::string_view type) -> std::string {
 		const team::Teammate* t = self ? self->find(type) : nullptr;
 		return t ? t->name : std::string();
 	});
@@ -94,7 +95,7 @@ Team::Team(EditorApp& app) : app_(app) {
 Team::~Team() {
 	*alive_ = false;
 	panels::set_plugin_agents(nullptr);
-	claude::set_agent_namer(nullptr);
+	session::set_agent_namer(nullptr);
 	for (auto& [key, texture] : textures_) {
 		if (texture != R_INVALID_ID && Ris_initialized() && Rtexture_is_valid(texture)) Rtexture_destroy(texture);
 	}
@@ -120,12 +121,25 @@ void Team::reload() {
 			list.push_back(std::move(*t));
 		}
 	}
-	// what the user's Claude Code has (their agents, the project's, the plugins'): listed with a face,
-	// their files untouched; Claude Code loads them itself
-	std::vector<fs::path> roots;
-	for (const WorkspaceRoot& root : app_.workspace().roots().list()) roots.push_back(root.path);
-	const fs::path home = files::home();
-	team::ClaudeSetup setup = config_engine().config().discover(home, roots);
+	// what the engine in use has (the user's agents, the project's, Claude Code's plugins'): listed with a
+	// face, their files untouched; the engine loads them itself
+	const auto config = config_setup();
+	const engine::SetupContext ctx = setup_context();
+	team::EngineSetup setup = config->discover(ctx);
+	// the bots made in Odin for a project on an engine that keeps none of its own (<root>/.odin/agents)
+	for (const fs::path& root : ctx.roots) {
+		const fs::path odin = root / ".odin" / "agents";
+		if (files::same_path(config->project_bots_dir(root), odin)) continue;
+		for (const fs::path& file : md_files(odin)) {
+			std::string text;
+			if (!files::read(file, text)) continue;
+			auto t = team::parse_markdown(text);
+			if (!t || t->id.empty()) continue;
+			t->file = file;
+			t->scope = team::Scope::Project;
+			if (std::none_of(setup.agents.begin(), setup.agents.end(), [&](const team::Teammate& o) { return o.id == t->id; })) setup.agents.push_back(std::move(*t));
+		}
+	}
 	skills_ = std::move(setup.skills);
 	mcp_servers_ = std::move(setup.mcp_servers);
 	discovery_stamp_ = discovery_stamp();
@@ -184,6 +198,57 @@ void Team::reload() {
 	}
 	members_ = std::move(list);
 	changed();
+	refresh_engine_skills();
+}
+
+void Team::refresh_engine_skills() {
+	std::vector<std::string> ids = { engine::Registry::get().default_id() };
+	for (const team::Teammate& t : members_) {
+		if (!t.engine.empty()) ids.push_back(engine::Registry::get().engine(t.engine).id());
+	}
+	std::sort(ids.begin(), ids.end());
+	ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+	std::vector<std::shared_ptr<const engine::Setup>> setups;
+	for (const std::string& id : ids) setups.push_back(engine::setup_of(id));
+	engine::SetupContext ctx = setup_context();
+	const int generation = ++skills_generation_;
+	run_async_slow([this, alive = std::weak_ptr<bool>(alive_), setups = std::move(setups), ctx = std::move(ctx), generation] {
+		std::vector<team::EngineSkills> found;
+		for (const auto& setup : setups) {
+			if (auto skills = engine::engine_skills(*setup, ctx)) found.push_back(std::move(*skills));
+		}
+		post_ui([this, alive, found = std::move(found), generation]() mutable {
+			const auto a = alive.lock();
+			if (!a || !*a || generation != skills_generation_) return;
+			engine_skills_ = std::move(found);
+			changed();
+		});
+	});
+}
+
+void Team::set_engine_skills(team::EngineSkills skills) {
+	auto it = std::find_if(engine_skills_.begin(), engine_skills_.end(), [&](const team::EngineSkills& e) { return e.engine == skills.engine; });
+	if (it == engine_skills_.end()) engine_skills_.push_back(std::move(skills));
+	else if (it->skills.size() == skills.skills.size() &&
+		std::equal(it->skills.begin(), it->skills.end(), skills.skills.begin(), [](const team::Skill& a, const team::Skill& b) { return a.name == b.name; }))
+		return; // the same: nothing to redraw
+	else *it = std::move(skills);
+	changed();
+}
+
+std::string Team::skills_engine(const team::Teammate& t, const std::string& engine) const {
+	return engine::Registry::get().engine(!engine.empty() ? engine : !t.engine.empty() ? t.engine : engine::Registry::get().default_id()).id();
+}
+
+std::vector<std::string> Team::missing_skills(const team::Teammate& t) const {
+	return team::missing_skills(t, team::skills_of(engine_skills_, skills_engine(t)));
+}
+
+std::string Team::skills_handoff(const team::Teammate& t, const std::string& engine) const {
+	const std::string id = skills_engine(t, engine);
+	const team::EngineSkills* on = team::skills_of(engine_skills_, id);
+	// an engine that lists its skills to the bot itself (Claude Code, Codex, Antigravity): only the ones the bot relies on
+	return on ? team::skills_handoff(t, *on, !engine::setup_of(id)->profile().lists_skills) : std::string();
 }
 
 void Team::changed() {
@@ -193,6 +258,24 @@ void Team::changed() {
 }
 
 const team::Teammate* Team::find(std::string_view id_or_agent_type) const { return team::match_agent(members_, id_or_agent_type); }
+
+std::string Team::config_engine_id() const { return config_id(); }
+std::string Team::config_engine_name() const { return engine::Registry::get().engine(config_id()).name(); }
+std::string Team::config_folder() const {
+	// where a project's bots go, as a folder at the project's top (".claude", ".kiro", ".odin")
+	const fs::path dir = config_setup()->project_bots_dir(fs::path());
+	return dir.parent_path().empty() ? std::string(".odin") : files::generic(dir.parent_path());
+}
+std::string Team::user_agents_label() const { return config_setup()->user_agents_label(); }
+std::string Team::project_agents_label() const { return config_setup()->project_agents_label(); }
+
+engine::SetupContext Team::setup_context() const {
+	std::vector<fs::path> roots;
+	for (const WorkspaceRoot& root : app_.workspace().roots().list()) {
+		if (!files::is_remote(root.path)) roots.push_back(root.path);
+	}
+	return engine::default_context(std::move(roots), Hub::editor_skills_dir());
+}
 
 const team::Teammate& Team::maestro() const {
 	for (const auto& t : members_) {
@@ -246,7 +329,7 @@ bool Team::save(const team::Teammate& in, std::string& error, bool write_definit
 			error = "no project is open: save it as personal";
 			return false;
 		}
-		file = (t.file.empty() || t.file.parent_path().filename() != "agents") ? roots.front().path / ".claude" / "agents" / (t.id + ".md") : t.file;
+		file = (t.file.empty() || t.file.parent_path().filename() != "agents") ? config_setup()->project_bots_dir(roots.front().path) / (t.id + ".md") : t.file;
 	} else {
 		file = personal_dir() / (t.id + ".md");
 	}
@@ -305,25 +388,32 @@ bool Team::set_persona(const std::string& id, const std::string& persona, std::s
 }
 
 std::vector<team::NativeAgent> Team::native_agents(const std::string& engine) const {
-	std::vector<fs::path> roots;
-	for (const WorkspaceRoot& root : app_.workspace().roots().list()) {
-		if (!files::is_remote(root.path)) roots.push_back(root.path);
-	}
-	return team::native_agents(engine, files::home(), roots);
+	const auto setup = engine::setup_of(engine::choice_engine(engine));
+	if (!engine::runs_native_agents(setup->profile())) return {};
+	return setup->native_agents(setup_context());
 }
 
 team::PersonaPlan Team::persona_plan(const team::Teammate& t, const std::string& engine) const {
 	const std::string id = engine::Registry::get().engine(engine).id();
 	// an Odin bot's whole prompt (its tone, how it signs, its notes); an agent file's own body
-	const std::string prompt = team::editor_own(t) ? team::full_prompt(t, notes_file(t), notes(t)) : t.instructions;
+	// Maestro: its prompt generated for that engine (its roster, the adaptive layer when the user's setup orchestrates)
+	const std::string prompt = t.orchestrator && id != "claude" ? maestro_prompt(id)
+		: team::editor_own(t)                                    ? team::full_prompt(t, notes_file(t), notes(t))
+																 : t.instructions;
+	// the agent Odin published for it into the engine (Kiro's, Antigravity's, OpenCode's odin-<id>)
+	const auto setup = engine::setup_of(id);
 	bool published = false;
-	if (id == "kiro") {
+	if (setup->caps().publish && team::editor_own(t)) {
 		std::error_code ec;
-		const char* kiro_home = std::getenv("KIRO_HOME");
-		const fs::path dir = kiro_home && *kiro_home ? fs::path(kiro_home) : files::home() / ".kiro";
-		published = fs::exists(dir / "agents" / ("odin-" + t.id + ".json"), ec);
+		const fs::path file = setup->published_agent(setup_context(), t.id);
+		published = !file.empty() && fs::exists(file, ec);
 	}
-	return team::plan_persona(t, id, team::has_native_agents(id) ? native_agents(id) : std::vector<team::NativeAgent>{}, prompt, published);
+	team::PersonaPlan plan = team::plan_persona(t, id, native_agents(id), prompt, published);
+	// its skills there go with its definition (a delegation's handoff then leaves them out: flow_center's host)
+	if (plan.kind == team::PersonaPlan::Kind::Carried && !t.orchestrator) {
+		if (const std::string skills = skills_handoff(t, id); !skills.empty()) plan.carried += "\n" + skills;
+	}
+	return plan;
 }
 
 team::PersonaPlan Team::persona_plan(const std::string& id, const std::string& engine) const {
@@ -412,7 +502,8 @@ std::string Team::agents_file() {
 		std::error_code ec;
 		fs::create_directories(file.parent_path(), ec);
 		std::string extra;
-		const std::vector<team::Teammate> roster = roster_for_agents({}, extra);
+		// Claude Code's --agents file: the roster written for a Claude Code session
+		const std::vector<team::Teammate> roster = roster_for_agents({}, extra, "claude");
 		files::write(file, team::agents_json(roster, notes, extra));
 		agents_dirty_ = false;
 		agents_path_ = files::generic(file);
@@ -460,24 +551,66 @@ std::string Team::discovery_stamp() const {
 		const auto t = fs::last_write_time(dir, ec);
 		stamp += ec ? std::string("-;") : std::to_string(static_cast<long long>(t.time_since_epoch().count())) + ";";
 	};
-	const fs::path claude = config_engine().config().config_dir(files::home());
-	add(claude / "agents");
-	add(claude / "skills");
-	add(claude / "plugins" / "installed_plugins.json");
-	for (const WorkspaceRoot& root : app_.workspace().roots().list()) {
-		add(root.path / ".claude" / "agents");
-		add(root.path / ".claude" / "skills");
-	}
+	const engine::SetupContext ctx = setup_context();
+	for (const fs::path& p : config_setup()->watched(ctx)) add(p);
+	for (const fs::path& root : ctx.roots) add(root / ".odin" / "agents");
 	return stamp;
 }
 
-std::string Team::maestro_roster(std::string_view prefix) const { return team::maestro_section(members_, skills_, mcp_servers_, prefix); }
+std::string Team::maestro_roster(std::string_view prefix, const std::string& session_engine) const {
+	engine::Registry& registry = engine::Registry::get();
+	team::RosterFor on;
+	on.session_engine = registry.engine(session_engine).id();
+	on.session_name = registry.engine(on.session_engine).name();
+	on.config_engine = config_engine_id();
+	on.config_name = config_engine_name();
+	on.config_folder = config_folder();
+	on.user_agents = user_agents_label();
+	on.project_agents = project_agents_label();
+	// how the session's engine delegates, the instructions it reads itself
+	const engine::EngineProfile& session = engine::setup_of(on.session_engine)->profile();
+	on.native_subagents = session.native_subagents;
+	on.instructions = team::setup_source(on.session_engine, on.session_name, session.instructions_files);
+	return team::maestro_section(members_, skills_, mcp_servers_, prefix, engine_skills_, on);
+}
+
+std::string Team::maestro_prompt(const std::string& session_engine) const {
+	std::string extra;
+	const std::vector<team::Teammate> roster = roster_for_agents({}, extra, session_engine);
+	const auto m = std::find_if(roster.begin(), roster.end(), [](const team::Teammate& t) { return t.orchestrator; });
+	if (m == roster.end()) return {};
+	std::string out = team::full_prompt(*m, notes_file(*m), notes(*m));
+	if (!extra.empty()) out += "\n" + extra;
+	return out;
+}
+
+std::string Team::setup_source() const {
+	return team::setup_source(config_engine_id(), config_engine_name(), config_setup()->profile().instructions_files);
+}
+
+bool Team::publish_bots(const std::string& engine_id, bool publish, std::string& message) {
+	const std::string id = engine::choice_engine(engine_id);
+	const auto setup = engine::setup_of(id);
+	std::vector<engine::PublishedBot> bots;
+	if (publish) {
+		for (const team::Teammate& t : members_) {
+			if (!team::editor_own(t) || !t.enabled) continue;
+			// an Odin bot's whole prompt; Maestro's written for that engine (its roster, the adaptive layer)
+			std::string prompt = t.orchestrator ? maestro_prompt(id) : team::full_prompt(t, notes_file(t), notes(t));
+			bots.push_back({ t, std::move(prompt) });
+		}
+	}
+	const engine::OpResult r = publish ? setup->publish_agents(setup_context(), bots) : setup->unpublish_agents(setup_context());
+	message = r.ok ? r.command : r.error;
+	return r.ok;
+}
 
 std::vector<std::pair<std::string, std::string>> Team::plugin_agents() const {
 	std::vector<std::pair<std::string, std::string>> out;
 	constexpr std::string_view kPrefix = "odin:";
 	std::string extra;
-	const std::vector<team::Teammate> roster = roster_for_agents(kPrefix, extra);
+	// the editor's Claude Code plugin: the roster written for a Claude Code session
+	const std::vector<team::Teammate> roster = roster_for_agents(kPrefix, extra, "claude");
 	for (const auto& t : roster) {
 		if (!team::editor_own(t) || !t.enabled) continue;
 		team::Teammate copy = t;
@@ -637,14 +770,14 @@ std::string Team::fit_strip_text(const std::string& text) {
 	float x = 0, y = 0, w = 0, h = 0;
 	Rwidget_get_rect(strip_, &x, &y, &w, &h);
 	strip_width_ = w;
-	if (w <= 0.0f) return claude::middle_ellipsis(text, 48);
+	if (w <= 0.0f) return session::middle_ellipsis(text, 48);
 	const float room = std::max(40.0f, w - 22.0f - 8.0f - 8.0f - 16.0f - 14.0f); // avatar, spacing, row padding, scroll bar
-	const claude::Measure measure = [](std::string_view piece) {
+	const session::Measure measure = [](std::string_view piece) {
 		float pw = 0, ph = 0;
 		Rfont_measure_text(Rfont_get_default(), 10.0f, std::string(piece).c_str(), &pw, &ph);
 		return pw;
 	};
-	return claude::ellipsize_end(text, room, measure);
+	return session::ellipsize_end(text, room, measure);
 }
 
 // the sidebar was resized: the rows' lines fitted again (cheap when the width did not change)
@@ -678,7 +811,7 @@ void Team::show_presence(const std::vector<PresenceLine>& lines, int spin) {
 			else if (m != members_.end() && text.starts_with(m->name + " ")) text = text.substr(m->name.size() + 1);
 		}
 		if (i >= strip_texts_.size()) strip_texts_.resize(i + 1);
-		strip_texts_[i] = claude::compact_step(text);
+		strip_texts_[i] = session::compact_step(text);
 		set_text(label, fit_strip_text(strip_texts_[i]));
 		// state 4: waiting for you; 7: paused by a usage limit (until its reset)
 		const bool amber = it != lines.end() && (it->state == 4 || it->state == 7);
@@ -728,17 +861,23 @@ void Team::save_profile() const {
 
 bool Team::adaptive() const { return team::adaptive_mode(app_.config().team_orchestrator, workflow()); }
 
-std::vector<team::Teammate> Team::roster_for_agents(std::string_view prefix, std::string& maestro_extra) const {
+std::vector<team::Teammate> Team::roster_for_agents(std::string_view prefix, std::string& maestro_extra, const std::string& session_engine) const {
 	std::vector<team::Teammate> roster = members_;
-	maestro_extra = maestro_roster(prefix);
+	maestro_extra = maestro_roster(prefix, session_engine);
 	// the stages the user set to run on another engine / model (the Workflow form): delegate with stage=<name>
 	if (profile_) {
 		if (const std::string stages = team::stage_overrides_prompt(*profile_); !stages.empty()) maestro_extra += "\n" + stages;
 	}
 	if (!adaptive()) return roster;
-	// the user's CLAUDE.md runs the show: Maestro is a thin layer (the roster for reference inside it)
+	engine::Registry& registry = engine::Registry::get();
+	team::WorkflowOn on;
+	on.source = setup_source();
+	on.config_engine = config_engine_id();
+	on.session_engine = registry.engine(session_engine).id();
+	on.session_name = registry.engine(on.session_engine).name();
+	// the user's own setup runs the show: Maestro is a thin layer (the roster for reference inside it)
 	for (team::Teammate& t : roster) {
-		if (t.orchestrator) t.instructions = team::adaptive_maestro_prompt(t, maestro_extra);
+		if (t.orchestrator) t.instructions = team::adaptive_maestro_prompt(t, maestro_extra, on);
 	}
 	maestro_extra.clear();
 	return roster;
@@ -775,10 +914,7 @@ const team::WorkflowProfile* Team::read_workflow() {
 // The setup is read (small files) where this is called; the review itself runs on a worker and
 // never blocks: until it answers, a cached profile of the same setup or the heuristic one serves.
 void Team::review_workflow(bool force) {
-	std::vector<fs::path> roots;
-	for (const WorkspaceRoot& root : app_.workspace().roots().list()) roots.push_back(root.path);
-	const fs::path home = files::home();
-	const team::SetupText setup = config_engine().config().setup_text(home, roots);
+	const team::SetupText setup = config_setup()->setup_text(setup_context());
 	if (!force && profile_ && profile_->hash == setup.hash && (reviewing_ || profile_->source != "heuristic")) return;
 	if (!force) {
 		std::string text;
@@ -792,7 +928,7 @@ void Team::review_workflow(bool force) {
 		}
 	}
 	if (!profile_ || profile_->hash != setup.hash) {
-		profile_ = team::heuristic_profile(setup.text);
+		profile_ = team::heuristic_profile(setup.text, setup_source());
 		profile_->hash = setup.hash;
 		agents_dirty_ = true;
 	}
@@ -800,22 +936,26 @@ void Team::review_workflow(bool force) {
 	reviewing_ = true;
 	reviewed_hash_ = setup.hash;
 	changed();
-	const std::string model = app_.config().team_review_model;
 	const fs::path cwd = files::config_dir() / "team" / "review";
+	// the default engine's one-shot mode (Claude Code when it has none): no tools, no MCP, no session kept
+	engine::QuickRequest request;
+	request.prompt = setup.text;
+	request.system_prompt = team::review_instructions(config_engine_name(), setup_source());
+	// the engine's cheapest answer; on Claude Code (the default one, or the fallback of an engine without a
+	// one-shot mode) [team] review_model instead of the tier's haiku
+	request.tier = engine::Tier::Cheap;
+	request.claude_model = app_.config().team_review_model;
+	request.json = true;
+	engine::QuickCommand command = setup.text.empty() ? engine::QuickCommand {} : engine::quick_command_for({}, request);
+	// a stand-in claude (tests, a wrapper) when the review would run on Claude Code: the heuristic profile stays
+	const char* stand_in = brand::env("CLAUDE_CMD");
+	if (command.engine_id == "claude" && stand_in && *stand_in) command = {};
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, setup, model, cwd] {
+	run_async([this, alive, setup, command, cwd] {
 		std::optional<team::WorkflowProfile> reviewed;
-		// nothing to review, or a stand-in claude (tests, a wrapper): the heuristic profile stays
-		const char* stand_in = brand::env("CLAUDE_CMD");
-		const bool review = !setup.text.empty() && !(stand_in && *stand_in) && !Process::which("claude").empty();
-		if (review) {
-			std::error_code ec;
-			fs::create_directories(cwd, ec);
-			// no tools, no MCP, no settings (no hooks of theirs fire), no session kept: just an answer
-			const ProcessResult r = Process::run({ "claude", "-p", "--model", model, "--output-format", "json", "--tools", "",
-													 "--strict-mcp-config", "--no-session-persistence", "--system-prompt", team::review_instructions() },
-				cwd, setup.text);
-			if (r.started && r.exit_code == 0) reviewed = team::parse_profile(r.out);
+		if (!command.argv.empty() && command.error.empty()) {
+			const engine::QuickResult r = engine::run_quick(command, cwd);
+			if (r.ok) reviewed = team::parse_profile(r.text);
 		}
 		post_ui([this, alive, setup, reviewed] {
 			const auto a = alive.lock();
@@ -836,8 +976,8 @@ void Team::review_workflow(bool force) {
 			agents_dirty_ = true;
 			changed();
 			if (first) {
-				std::string line = profile_->has_orchestrator ? "your CLAUDE.md runs its own orchestrator; Maestro follows it"
-															  : "no orchestrator of your own; Maestro orchestrates your bots";
+				std::string line = profile_->has_orchestrator ? std::format("your {} runs its own orchestrator; Maestro follows it", setup_source())
+														  : std::string("no orchestrator of your own; Maestro orchestrates your bots");
 				const team::Teammate& m = maestro();
 				// informative only (a later review after the setup changed updates the card silently)
 				app_.toast().show_as(texture(m.mascot, m.color), Toast::Kind::Info, std::format("{} Maestro learned your workflow: {}", m.emoji, line));

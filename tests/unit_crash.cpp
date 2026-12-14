@@ -9,6 +9,8 @@
 #include "core/privacy.hpp"
 #include "core/scrub.hpp"
 
+#include <functional>
+#include <stdexcept>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -260,6 +262,25 @@ void test_privacy() {
 
 } // namespace
 
+// an exception at one of the editor's boundaries: reported with its type and where, the caller goes on
+static std::string g_hook_where, g_hook_what;
+static void test_guarded() {
+	ed::crash::set_error_hook([](const char* where, const char* what) {
+		g_hook_where = where;
+		g_hook_what = what;
+	});
+	bool after = false;
+	ed::crash::guarded("command test.cmd", [] { throw std::length_error("basic_string"); });
+	after = true;
+	CHECK(after);
+	CHECK(g_hook_where == "command test.cmd");
+	CHECK(g_hook_what.find("length_error") != std::string::npos && g_hook_what.find("basic_string") != std::string::npos);
+	ed::crash::guarded("timer", [] { throw 42; });
+	CHECK(g_hook_where == "timer" && g_hook_what == "an exception of an unknown type");
+	ed::crash::guarded("UI task", std::function<void()>{}); // empty: nothing
+	ed::crash::set_error_hook(nullptr);
+}
+
 int main() {
 	// a home of its own: nothing here touches the real configuration
 	const fs::path root = fs::temp_directory_path() / ("odin-crash-test-" + std::to_string(std::rand() % 100000));
@@ -272,6 +293,7 @@ int main() {
 	ed::scrub::set_home((root / "home").string());
 
 	test_scrub_paths();
+	test_guarded();
 	test_scrub_secrets();
 	test_log_lines_and_rotation(root);
 	test_report_format();

@@ -1,7 +1,7 @@
 // The routines' background service: its logic (permission prompts nobody is there to answer, the
 // daily cap, polled pipelines, docker events, notifications) and its autostart files (written to a
 // temporary folder: nothing is registered with the system).
-#include "claude/approval_rules.hpp"
+#include "session/approval_rules.hpp"
 #include "core/brand.hpp"
 #include "core/files.hpp"
 #include "core/ipc.hpp"
@@ -10,12 +10,14 @@
 #include "daemon/autostart.hpp"
 #include "daemon/daemon_model.hpp"
 #include "inbox/inbox_model.hpp"
+#include "routines/routine_model.hpp"
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <map>
+#include <set>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -50,10 +52,10 @@ void set_env(const char* name, const std::string& value) {
 #endif
 }
 
-claude::ApprovalRule rule(const std::string& text, bool allow) {
-	claude::ApprovalRule r;
-	claude::parse_rule(text, r.tool, r.spec);
-	r.decision = allow ? claude::ApprovalRule::Decision::Allow : claude::ApprovalRule::Decision::Deny;
+session::ApprovalRule rule(const std::string& text, bool allow) {
+	session::ApprovalRule r;
+	session::parse_rule(text, r.tool, r.spec);
+	r.decision = allow ? session::ApprovalRule::Decision::Allow : session::ApprovalRule::Decision::Deny;
 	r.id = text;
 	return r;
 }
@@ -323,6 +325,91 @@ void test_spawn_detached(const fs::path& tmp) {
 
 } // namespace
 
+// the engine a routine runs on: its bot's, else the default one; Claude Code's session, another
+// engine's one-shot mode, Claude Code when that engine cannot (no one-shot mode / not installed)
+void test_routine_engine(const fs::path& tmp) {
+	CHECK(routine_engine("codex", "gemini") == "codex");
+	CHECK(routine_engine("", "gemini") == "gemini");
+	CHECK(routine_engine("", "") == "claude");
+	const auto name_of = [](const std::string& id) {
+		return id == "claude" ? std::string("Claude") : id == "codex" ? std::string("Codex") : id == "kiro" ? std::string("Kiro") : id;
+	};
+	const auto all = [](const std::string& program) { return "/bin/" + program; };
+	const auto only_codex = [](const std::string& program) { return program == "codex" ? std::string("/bin/codex") : std::string(); };
+	const auto only_claude = [](const std::string& program) { return program == "claude" ? std::string("/bin/claude") : std::string(); };
+	const auto none = [](const std::string&) { return std::string(); };
+	// Claude Code: its full session
+	RoutineCommand c = routine_command("claude", "Summarize", "You are Maestro", all, name_of);
+	CHECK(c.claude && c.engine_id == "claude" && c.error.empty() && c.note.empty());
+	CHECK(!routine_command("claude", "x", "", none, name_of).error.empty());
+	// the default engine (not Claude): its one-shot mode, the bot's instructions before the prompt
+	c = routine_command(routine_engine("", "codex"), "Summarize", "You are Maestro", only_codex, name_of);
+	CHECK(!c.claude && c.engine_id == "codex" && c.error.empty());
+	CHECK(!c.quick.argv.empty() && c.quick.argv.front() == "codex");
+	CHECK(c.quick.input.find("You are Maestro") != std::string::npos && c.quick.input.find("Summarize") != std::string::npos);
+	// a bot on Kiro: the prompt as an argument
+	c = routine_command(routine_engine("kiro", "codex"), "Summarize", "", all, name_of);
+	CHECK(!c.claude && c.engine_id == "kiro" && c.quick.argv.front() == "kiro-cli" && c.quick.argv.back().find("Summarize") != std::string::npos);
+	// not installed: Claude Code runs it, said so
+	c = routine_command("codex", "Summarize", "", only_claude, name_of);
+	CHECK(c.claude && c.engine_id == "claude" && c.note == "Codex is not installed: Claude ran it");
+	// an engine of the user's with no one-shot mode
+	c = routine_command("my-acp", "Summarize", "", only_claude, name_of);
+	CHECK(c.claude && c.note.find("no one-shot mode") != std::string::npos);
+	// neither: it cannot run
+	c = routine_command("codex", "Summarize", "", none, name_of);
+	CHECK(!c.error.empty() && c.error.find("Codex") != std::string::npos);
+	// a project's routines: .odin/routines.toml, the older .claude/editor-routines.toml while only it exists
+	const fs::path root = tmp / "routines-project";
+	fs::create_directories(root);
+	CHECK(routines::project_file(root) == root / ".odin" / "routines.toml");
+	fs::create_directories(root / ".claude");
+	files::write(root / ".claude" / "editor-routines.toml", "[[routine]]\nname = \"Old\"\n");
+	CHECK(routines::project_file(root) == root / ".claude" / "editor-routines.toml");
+	fs::create_directories(root / ".odin");
+	files::write(root / ".odin" / "routines.toml", "[[routine]]\nname = \"New\"\n");
+	CHECK(routines::project_file(root) == root / ".odin" / "routines.toml");
+	CHECK(fs::exists(root / ".claude" / "editor-routines.toml")); // never deleted
+}
+
+// the editor's service: any engine's own session. Its engine: the one wanted, else the engine in use,
+// else Claude Code (said so); a resumed run never falls back (its session is that engine's)
+void test_routine_session() {
+	const auto name_of = [](const std::string& id) { return id == "claude" ? std::string("Claude") : id == "codex" ? std::string("Codex") : id; };
+	const auto only = [](std::set<std::string> there) { return [there](const std::string& e) { return there.count(e) > 0; }; };
+	RoutineEngine e = routine_session_engine("codex", "claude", true, only({ "codex", "claude" }), name_of);
+	CHECK(e.engine_id == "codex" && e.note.empty() && e.error.empty());
+	e = routine_session_engine("", "kiro", true, only({ "kiro" }), name_of);
+	CHECK(e.engine_id == "kiro" && e.error.empty());
+	e = routine_session_engine("codex", "kiro", true, only({ "kiro", "claude" }), name_of);
+	CHECK(e.engine_id == "kiro" && e.note == "Codex is not installed: kiro ran it");
+	e = routine_session_engine("codex", "codex", true, only({ "claude" }), name_of);
+	CHECK(e.engine_id == "claude" && e.note == "Codex is not installed: Claude ran it");
+	e = routine_session_engine("codex", "claude", false, only({ "claude" }), name_of);
+	CHECK(e.engine_id == "codex" && e.error == "Codex is not installed.");
+	CHECK(!routine_session_engine("codex", "", true, only({}), name_of).error.empty());
+
+	// a run's lines: its session id, its last words after its last tool call, the result
+	RunReader r;
+	r.line(*Json::parse(R"({"type":"system","subtype":"init","session_id":"s-1"})"));
+	r.line(*Json::parse(R"({"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Looking"},{"type":"tool_use","id":"t","name":"Bash","input":{}}]}})"));
+	r.line(*Json::parse(R"({"type":"assistant","parent_tool_use_id":"t","message":{"content":[{"type":"text","text":"a subagent"}]}})"));
+	r.line(*Json::parse(R"({"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"\n\nAll green."}]}})"));
+	CHECK(r.session_id == "s-1" && r.answer == "\n\nAll green." && !r.finished);
+	// an ACP engine's result has no text: its answer is what it said
+	r.line(*Json::parse(R"({"type":"result","subtype":"success","is_error":false})"));
+	CHECK(r.finished && !r.failed && r.said == "All green.");
+	RunReader c;
+	c.line(*Json::parse(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom","session_id":"s-2"})"));
+	CHECK(c.finished && c.failed && c.said == "boom" && c.session_id == "s-2");
+
+	// an inbox item's session: session_id + engine; an older run's claude_id still read
+	CHECK(run_session_id(*Json::parse(R"({"session_id":"a","engine":"codex"})")) == "a");
+	CHECK(run_engine(*Json::parse(R"({"session_id":"a","engine":"codex"})")) == "codex");
+	CHECK(run_session_id(*Json::parse(R"({"claude_id":"old","engine":""})")) == "old");
+	CHECK(run_engine(*Json::parse(R"({"claude_id":"old"})")).empty());
+}
+
 int main() {
 	const fs::path tmp = fs::temp_directory_path() / ("ced-daemon-test-" + std::to_string(static_cast<long long>(std::time(nullptr))));
 	fs::create_directories(tmp);
@@ -336,6 +423,8 @@ int main() {
 	test_docker();
 	test_notification();
 	test_inbox_json();
+	test_routine_engine(tmp);
+	test_routine_session();
 	test_files(tmp);
 	test_spawn_detached(tmp);
 	std::error_code ec;

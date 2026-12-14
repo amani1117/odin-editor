@@ -1,6 +1,6 @@
 // Multi-engine orchestration in the editor (docs/flows.md): the orchestrator (flow/orchestrator)
 // with a host that runs REAL sessions — each delegated teammate / flow step is a background session
-// (claude/claude_sessions' start_background) on its own engine and model, so it gets the approval
+// (session/sessions' start_background) on its own engine and model, so it gets the approval
 // cards, the approval rules, the inbox, usage-limit auto-resume and stall detection like any session
 // — and the UI around it: the MCP tools' handlers (delegate, delegation_*, run_flow), the delegated
 // teammate's bubble in the caller's chat, the Flow tab of the Agents Board (flow/flow_view), the
@@ -25,10 +25,10 @@
 namespace ed {
 
 class ModalPanel;
-namespace claude {
+namespace session {
 class Conversation;
 class ChatView;
-} // namespace claude
+} // namespace session
 
 class FlowCenter : public Module {
 public:
@@ -94,7 +94,7 @@ private:
 	// a flow step's bubble in the caller's chat: "started", "ended" / "failed" with its report
 	void mirror_step(const Running& r, const std::string& what, const std::string& text);
 	int mirror_seq_ = 0;
-	// a launched session's prompts as cards in its caller's chat (claude::sync_forwarded); `ended`: the rest expire
+	// a launched session's prompts as cards in its caller's chat (session::sync_forwarded); `ended`: the rest expire
 	void sync_prompts(const std::string& key, bool ended = false);
 	void open_choice(const flow::Choice& choice, std::function<void(int)> pick);
 	void ask_task(const flow::FlowSpec& spec);
@@ -110,8 +110,8 @@ private:
 	Rid detail_title_ = R_INVALID_ID, detail_face_ = R_INVALID_ID, menu_ = R_INVALID_ID;
 	std::vector<Rid> detail_buttons_;
 	std::unique_ptr<FlowGraphView> view_;
-	std::unique_ptr<claude::Conversation> detail_conv_;
-	std::unique_ptr<claude::ChatView> detail_;
+	std::unique_ptr<session::Conversation> detail_conv_;
+	std::unique_ptr<session::ChatView> detail_;
 	std::set<std::string> detail_open_; // "<session>\n<node>": the report's details opened there
 	std::string shown_session_, shown_node_;
 	uint64_t shown_revision_ = UINT64_MAX;
@@ -125,8 +125,8 @@ private:
 	std::vector<std::function<void()>> menu_actions_;
 	// the fan-out comparison sheet
 	std::unique_ptr<ModalPanel> choice_modal_;
-	std::vector<std::unique_ptr<claude::Conversation>> choice_convs_;
-	std::vector<std::unique_ptr<claude::ChatView>> choice_views_;
+	std::vector<std::unique_ptr<session::Conversation>> choice_convs_;
+	std::vector<std::unique_ptr<session::ChatView>> choice_views_;
 	std::function<void(int)> choice_pick_;
 	// what the activity of each session showed last (its side tasks, for the graph)
 	std::map<std::string, std::map<std::string, int>> seen_tasks_;

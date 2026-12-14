@@ -2,7 +2,7 @@
 <!--
   A browser tab (src/browser/browser.cpp): a headless Chrome / Edge / Chromium drawn in "browser.body"
   (its screencast frames, painted by a Custom widget the code adds). Keys in the page: Mod+Shift+C picks
-  an element for Claude, Mod+R reloads, Mod+L the URL, Mod+[ / Mod+] back / forward, Mod+= / Mod+- zoom.
+  an element for the AI session, Mod+R reloads, Mod+L the URL, Mod+[ / Mod+] back / forward, Mod+= / Mod+- zoom.
 -->
 <VBox Name="browser.root" Spacing="0">
 	<HBox Spacing="4" Slot.Padding="8,5,8,5">
@@ -10,11 +10,11 @@
 		<Button Name="browser.forward" Style="Flat" Tooltip="Forward (Mod+])">›</Button>
 		<Button Name="browser.reload" Style="Flat" Tooltip="Reload (Mod+R; Shift: without the cache)"><Image Source="../icons/refresh.svg" TintText="true" Width="14" Height="14"/></Button>
 		<TextInput Name="browser.url" Placeholder="Search or type a URL (localhost:4200)" Slot.Fill="1" Slot.VAlign="Center"/>
-		<Button Name="browser.pick" Style="Flat" Tooltip="Pick an element and send it to Claude: its selector, styles and the source file that renders it (Mod+Shift+C in the page)">⌖ Pick</Button>
+		<Button Name="browser.pick" Style="Flat" Tooltip="Pick an element and send it to the agent: its selector, styles and the source file that renders it (Mod+Shift+C in the page)">⌖ Pick</Button>
 		<Button Name="browser.errors" Style="Flat" Class="t-red" Visibility="Collapsed" Tooltip="Send the console errors and failed requests to the session">⚠ 0</Button>
 		<Button Name="browser.device" Class="popup" Tooltip="Device: desktop (fits the tab), tablet, mobile">Desktop</Button>
 		<Button Name="browser.zoom" Class="popup" Tooltip="Zoom (Mod+= / Mod+- / Mod+0)">100%</Button>
-		<Button Name="browser.session" Class="pill" Visibility="Collapsed" Tooltip="The Claude session this browser belongs to: its picks, errors and browser tools go there">✦ session</Button>
+		<Button Name="browser.session" Class="pill" Visibility="Collapsed" Tooltip="The AI session this browser belongs to: its picks, errors and browser tools go there">✦ session</Button>
 		<Button Name="browser.external" Style="Flat" Tooltip="Open in the system browser">↗</Button>
 		<Button Name="browser.menu" Style="Flat" Tooltip="Session link, links, reload on save, agents' control">⋯</Button>
 	</HBox>

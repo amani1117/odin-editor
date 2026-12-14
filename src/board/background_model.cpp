@@ -156,13 +156,13 @@ bool is_agent(const BgItem& i) {
 	}
 }
 
-BgItem::State task_state(claude::SideTask::State state, bool asking, bool stalled) {
+BgItem::State task_state(session::SideTask::State state, bool asking, bool stalled) {
 	switch (state) {
-	case claude::SideTask::State::Done: return BgItem::State::Done;
-	case claude::SideTask::State::Failed: return BgItem::State::Failed;
-	case claude::SideTask::State::Stopped:
-	case claude::SideTask::State::Unknown: return BgItem::State::Stopped;
-	case claude::SideTask::State::Running: break;
+	case session::SideTask::State::Done: return BgItem::State::Done;
+	case session::SideTask::State::Failed: return BgItem::State::Failed;
+	case session::SideTask::State::Stopped:
+	case session::SideTask::State::Unknown: return BgItem::State::Stopped;
+	case session::SideTask::State::Running: break;
 	}
 	if (asking) return BgItem::State::Permission;
 	if (stalled) return BgItem::State::Stalled;
@@ -273,7 +273,7 @@ std::string status_tooltip(const Layout& l) {
 		const BgItem& a = c.agent;
 		if (!active(a)) continue;
 		if (!s.empty()) s += '\n';
-		s += std::format("{} \xC2\xB7 {}", a.who.empty() ? std::string("Claude") : a.who, first_line(a.name, 70));
+		s += std::format("{} \xC2\xB7 {}", a.who.empty() ? std::string("Agent") : a.who, first_line(a.name, 70));
 		if (a.state == BgItem::State::Permission) s += " (waiting for you)";
 		else if (a.state == BgItem::State::Stalled) s += " (stalled)";
 		else if (a.state == BgItem::State::Paused) s += " (paused)";
@@ -283,7 +283,7 @@ std::string status_tooltip(const Layout& l) {
 	return s;
 }
 
-void session_items(const claude::Activity& act, const SessionInfo& ses, const std::function<Face(const std::string&)>& face_of, double now,
+void session_items(const session::Activity& act, const SessionInfo& ses, const std::function<Face(const std::string&)>& face_of, double now,
 	std::vector<BgItem>& out, std::vector<EndWatchSeen>* seen) {
 	BgItem base;
 	base.group = ses.key;
@@ -291,21 +291,21 @@ void session_items(const claude::Activity& act, const SessionInfo& ses, const st
 	base.group_title = ses.title.empty() ? std::string("New session") : ses.title;
 	base.project = ses.project;
 	base.badge = ses.badge;
-	base.who = ses.who.empty() ? std::string("Claude") : ses.who;
+	base.who = ses.who.empty() ? std::string("Agent") : ses.who;
 	base.emoji = ses.emoji;
 	base.mascot = ses.mascot;
 	base.color = ses.color;
 	std::set<std::string> ids;
-	for (const claude::SideTask& t : act.tasks()) {
+	for (const session::SideTask& t : act.tasks()) {
 		const std::string id = ses.key + ":" + (t.tool_use_id.empty() ? t.task_id : t.tool_use_id);
 		if (!ids.insert(id).second) continue;
-		const bool agent = t.kind == claude::SideTask::Kind::Agent;
+		const bool agent = t.kind == session::SideTask::Kind::Agent;
 		// a foreground shell is the main agent's step, not side work
 		if (!agent && !t.background) continue;
 		BgItem i = base;
 		i.id = id;
-		i.kind = agent ? BgItem::Kind::Agent : t.kind == claude::SideTask::Kind::Bash ? BgItem::Kind::Shell : BgItem::Kind::Task;
-		i.name = !t.description.empty() ? t.description : !t.command.empty() ? claude::compact_step(t.command) : std::string(agent ? "Agent" : "Background task");
+		i.kind = agent ? BgItem::Kind::Agent : t.kind == session::SideTask::Kind::Bash ? BgItem::Kind::Shell : BgItem::Kind::Task;
+		i.name = !t.description.empty() ? t.description : !t.command.empty() ? session::compact_step(t.command) : std::string(agent ? "Agent" : "Background task");
 		i.tool_use_id = t.tool_use_id;
 		i.task_id = t.task_id;
 		i.agent_id = t.agent_id;
@@ -339,9 +339,9 @@ void session_items(const claude::Activity& act, const SessionInfo& ses, const st
 			e.color = i.color;
 			e.group_title = base.group_title;
 			e.session_key = ses.key;
-			e.state = t.state == claude::SideTask::State::Running ? EndWatchSeen::State::Running
-				: t.state == claude::SideTask::State::Done		  ? EndWatchSeen::State::Done
-				: t.state == claude::SideTask::State::Failed	  ? EndWatchSeen::State::Failed
+			e.state = t.state == session::SideTask::State::Running ? EndWatchSeen::State::Running
+				: t.state == session::SideTask::State::Done		  ? EndWatchSeen::State::Done
+				: t.state == session::SideTask::State::Failed	  ? EndWatchSeen::State::Failed
 																  : EndWatchSeen::State::Stopped;
 			seen->push_back(e);
 		}
@@ -363,14 +363,14 @@ void session_items(const claude::Activity& act, const SessionInfo& ses, const st
 		out.push_back(std::move(i));
 	}
 	// the main agent, working where nobody looks (another session in front, a routine's run)
-	if (act.phase() != claude::Activity::Phase::Idle && (ses.routine || !ses.focused) && !ses.mirrored) {
+	if (act.phase() != session::Activity::Phase::Idle && (ses.routine || !ses.focused) && !ses.mirrored) {
 		BgItem i = base;
 		i.id = ses.key + (ses.routine ? ":routine" : ":main");
 		i.kind = ses.routine ? BgItem::Kind::Routine : BgItem::Kind::Session;
 		i.name = base.group_title;
 		i.since = act.turn_since() > 0.0 ? act.turn_since() : now;
 		i.last_line = act.label(now);
-		if (act.phase() == claude::Activity::Phase::Permission) i.state = BgItem::State::Permission;
+		if (act.phase() == session::Activity::Phase::Permission) i.state = BgItem::State::Permission;
 		else if (ses.stalled) i.state = BgItem::State::Stalled;
 		if (act.plan_current()) i.message = act.plan_line();
 		out.push_back(std::move(i));
@@ -388,7 +388,7 @@ void session_items(const claude::Activity& act, const SessionInfo& ses, const st
 		out.push_back(std::move(i));
 	}
 	// cloud / remote background sessions the CLI reports (read-only)
-	for (const claude::CloudSession& c : act.cloud()) {
+	for (const session::CloudSession& c : act.cloud()) {
 		BgItem i = base;
 		i.id = ses.key + ":cloud:" + c.id;
 		i.kind = BgItem::Kind::Cloud;

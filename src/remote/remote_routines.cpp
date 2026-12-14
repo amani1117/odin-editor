@@ -69,7 +69,7 @@ void RemoteRoutines::init() {
 	c.add("remote.routines.status", "Remote: Routines on This Host: Status", "", [this] { command("status"); }, remote);
 	c.add("remote.routines.pause", "Remote: Pause / Resume the Routines on This Host", "", [this] { command("pause"); }, remote);
 	c.add("remote.routines.run", "Remote: Run a Routine on This Host Now...", "", [this] { command("run"); }, remote);
-	c.add("remote.routines.edit", "Remote: Edit This Folder's Routines (.claude/editor-routines.toml on the host)", "", [this] { command("edit"); },
+	c.add("remote.routines.edit", "Remote: Edit This Folder's Routines (.odin/routines.toml on the host)", "", [this] { command("edit"); },
 		[this] { return app_.workspace().remote(); });
 	// what only the editor sees, for the host's routines (pipelines it watches, builds, saves)
 	signal_id_ = signals::subscribe([this, alive = std::weak_ptr<bool>(alive_)](const signals::Signal& s) {
@@ -256,13 +256,32 @@ void RemoteRoutines::command(const std::string& what) {
 	} else if (what == "edit") {
 		const fs::path root = app_.workspace().folder();
 		if (root.empty()) return;
-		const fs::path file = fs::path(files::generic(root) + "/.claude/editor-routines.toml");
+		const fs::path folder = fs::path(files::generic(root));
 		std::weak_ptr<bool> alive = alive_;
-		run_async_slow([this, alive, file] {
-			std::string text;
-			if (!files::read(file, text)) files::write(file, kTemplate); // created there, all off
+		auto open = [this, alive](fs::path file) {
 			post_ui([this, alive, file] {
 				if (const auto a = alive.lock(); a && *a) app_.docs().open_at(file, { 0, 0 });
+			});
+		};
+		run_async_slow([this, alive, folder, open] {
+			// .odin/routines.toml; the older .claude/editor-routines.toml while only it is there (never moved)
+			const fs::path now = fs::path(files::generic(folder) + "/.odin/routines.toml");
+			const fs::path before = fs::path(files::generic(folder) + "/.claude/editor-routines.toml");
+			std::string text;
+			if (files::read(now, text)) return open(now);
+			if (files::read(before, text)) return open(before);
+			// neither: created in .odin (made on the host first), all off
+			post_ui([this, alive, folder, now, open] {
+				const auto a = alive.lock();
+				if (!a || !*a) return;
+				const auto split = remote::split(files::generic(folder));
+				call("fs/mkdir", Json::object({ { "path", (split ? split->path : files::generic(folder)) + "/.odin" }, { "parents", true } }),
+					[now, open](bool, const Json&, const std::string&) {
+						run_async_slow([now, open] {
+							files::write(now, kTemplate);
+							open(now);
+						});
+					});
 			});
 		});
 	} else {

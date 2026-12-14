@@ -11,7 +11,7 @@
 // A run is a background Claude session (claude_sessions start_background: the teammate as its
 // agent, in the event's repository, permission mode "default", never bypass) titled "⚙ <routine>
 // · <trigger>"; it shows in AI SESSIONS with the teammate's face and its prompts wait in the inbox.
-// Draft mode: it may read, never edit (claude/approvals), and its last words go to the inbox to
+// Draft mode: it may read, never edit (session/approvals), and its last words go to the inbox to
 // approve (an MR reply: Post reply). Run mode: it works; its result goes to the inbox as done.
 // One run per routine at a time, two in all; the routine's limits (an hour's runs, a cooldown,
 // a dedupe key) hold the rest back.
@@ -118,7 +118,7 @@ private:
 	static void on_trigger(Rid combo, int index, void* user_data);
 
 	std::vector<routines::Routine> routines_;
-	std::vector<std::filesystem::path> project_roots_; // roots whose .claude/editor-routines.toml were read
+	std::vector<std::filesystem::path> project_roots_; // roots whose .odin/routines.toml (or older .claude/editor-routines.toml) were read
 	routines::RunLog log_;
 	std::map<std::string, State> state_;           // by routine key
 	std::map<std::string, std::string> running_;    // routine key -> session key

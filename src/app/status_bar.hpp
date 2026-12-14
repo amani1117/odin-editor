@@ -2,6 +2,7 @@
 #pragma once
 
 #include "app/module.hpp"
+#include "core/raven.hpp"
 
 #include <Raven.h>
 
@@ -20,6 +21,8 @@ public:
 	// the cursor position: called once per drawn frame, cheap when nothing moved
 	void refresh_position();
 	void set_lsp(const std::string& text, bool ok);
+	// the sessions' state ("✦ Claude working"), followed by how much of the default engine's limit
+	// is used ("· 50%", engine/engine_usage): amber from 80%, red from 95%
 	void set_claude(const std::string& text);
 	const std::string& claude_text() const { return claude_text_; }
 
@@ -30,6 +33,8 @@ private:
 	Rid last_editor_ = R_INVALID_ID;
 	int last_line_ = -1, last_column_ = -1;
 	std::string claude_text_;
+	void show_claude();
+	Timer usage_timer_; // the usage read again now and then (an engine's files change without an event)
 };
 
 } // namespace ed

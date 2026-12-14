@@ -1,5 +1,8 @@
 #include "app/settings_modal.hpp"
+#include "engine/engines_window.hpp"
 #include "engine/engine.hpp"
+#include "engine/engine_setup.hpp"
+#include "engine/engine_switcher.hpp"
 #include "engine/engine_detect.hpp"
 #include "engine/engine_picker.hpp"
 #include "ci/ci_center.hpp"
@@ -9,7 +12,7 @@
 #include "app/sidebar_page.hpp"
 #include "account/account.hpp"
 #include "hub/hub.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/sessions.hpp"
 #include "core/crash.hpp"
 #include "core/crash_upload.hpp"
 #include "core/files.hpp"
@@ -27,6 +30,7 @@
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
+#include <deque>
 #include <chrono>
 #include <cmath>
 #include <format>
@@ -81,7 +85,7 @@ std::string join_words(const std::vector<std::string>& words) {
 	return out;
 }
 
-const char* kSections[] = { "Editor", "Appearance", "Keymap", "Keyboard Shortcuts", "Files & search", "Review / git", "AI", "Claude Code", "Panels", "Sidebar", "Remote", "Privacy", "Account" };
+const char* kSections[] = { "Editor", "Appearance", "Keymap", "Keyboard Shortcuts", "Files & search", "Review / git", "AI", "Sessions", "Panels", "Sidebar", "Remote", "Privacy", "Account" };
 
 } // namespace
 
@@ -142,9 +146,8 @@ bool SettingsModal::build() {
 	bind_spin("set.claude.stall", kStallMinutes, 0, 120, 1, 0);
 	bind_check("set.claude.resume", kAutoResume);
 	Rtext_input_set_committed_callback(find("set.claude.resumemsg"), &SettingsModal::on_resume_committed, this);
-	bind_button("set.claude.install", kClaudeInstall);
-	bind_button("set.claude.uninstall", kClaudeUninstall);
 	bind_button("set.ai.refresh", kAiRefresh);
+	bind_button("set.ai.setup", kAiSetup);
 	bind_button("set.ai.save", kAiSave);
 	{
 		const Rid def = find("set.ai.default"), edit = find("set.ai.edit");
@@ -157,7 +160,7 @@ bool SettingsModal::build() {
 	bind_button("set.panel.remove", kPanelRemove);
 	bind_button("set.rules.remove", kRuleRemove);
 	rules_ = find("set.rules");
-	app_.claude().approvals().on_changed = [this, alive = std::weak_ptr<bool>(alive_)] {
+	app_.sessions().approvals().on_changed = [this, alive = std::weak_ptr<bool>(alive_)] {
 		if (const auto a = alive.lock(); a && *a) fill_rules();
 	};
 	bind_button("set.panel.save", kPanelSave);
@@ -433,8 +436,8 @@ void SettingsModal::fill_rules() {
 	if (rules_ == R_INVALID_ID) return;
 	Rlist_view_clear_items(rules_);
 	rule_ids_.clear();
-	for (const claude::ApprovalRule& r : app_.claude().approvals().rules()) {
-		std::string line = std::format("{}  {}", r.decision == claude::ApprovalRule::Decision::Deny ? "\xE2\x9C\x95 deny " : "\xE2\x9C\x93 allow", r.text());
+	for (const session::ApprovalRule& r : app_.sessions().approvals().rules()) {
+		std::string line = std::format("{}  {}", r.decision == session::ApprovalRule::Decision::Deny ? "\xE2\x9C\x95 deny " : "\xE2\x9C\x93 allow", r.text());
 		if (!r.project.empty()) line += "  \xC2\xB7 in " + fs::path(r.project).filename().string();
 		else line += "  \xC2\xB7 every project";
 		if (!r.teammate.empty()) line += "  \xC2\xB7 only " + r.teammate;
@@ -463,9 +466,83 @@ void SettingsModal::show_panel(int index) {
 	if (index >= 0) Rlist_view_set_selected(panels_, index);
 }
 
+namespace {
+// the Engines… buttons of the engine integrations' lines: which engine each opens
+struct EngineButton {
+	EditorApp* app = nullptr;
+	std::string engine;
+};
+std::deque<EngineButton> g_engine_buttons;
+void on_engine_button(Rid, void* user_data) {
+	const auto* b = static_cast<const EngineButton*>(user_data);
+	const std::string id = b->engine;
+	EditorApp* app = b->app;
+	post_ui([app, id] { app->engines().open(id); });
+}
+std::string xml_text(std::string_view text) {
+	std::string out;
+	for (char c : text) {
+		if (c == '&') out += "&amp;";
+		else if (c == '<') out += "&lt;";
+		else if (c == '>') out += "&gt;";
+		else if (c == '"') out += "&quot;";
+		else out += c;
+	}
+	return out;
+}
+} // namespace
+
+// ENGINE INTEGRATIONS: one line per installed engine, its integration as engine::Setup reads it (a worker)
 void SettingsModal::refresh_integration() {
-	const panels::IntegrationState state = panels::load_integration_state();
-	set_text(find("set.claude.state"), state.installed ? "Integration: installed" : "Integration: not installed");
+	const Rid box = find("set.integrations");
+	if (box == R_INVALID_ID) return;
+	Rwidget_clear_children(box);
+	g_engine_buttons.clear();
+	std::vector<std::pair<std::string, std::shared_ptr<const engine::Setup>>> engines;
+	for (const auto& e : engine::Registry::get().all()) {
+		if (!e->available()) continue;
+		const std::string id = e->id();
+		const std::string xml = std::format(R"(<HBox Spacing="8">
+				<Label Width="150" Slot.VAlign="Center">{}</Label>
+				<Label Name="int.{}" Class="dim" Slot.VAlign="Center" Slot.Fill="1" Wrap="false">Checking…</Label>
+				<Button Name="b" Style="Flat" Tooltip="This engine's page in Engines: its integration, MCP servers, skills">Engines…</Button>
+			</HBox>)", xml_text(e->name()), xml_text(id));
+		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (row == R_INVALID_ID) continue;
+		Rwidget_add_child(box, row);
+		g_engine_buttons.push_back({ &app_, id });
+		Rbutton_set_clicked_callback(Rwidget_find(row, "b"), &on_engine_button, &g_engine_buttons.back());
+		std::shared_ptr<const engine::Setup> setup = engine::setup_of(id);
+		if (setup->caps().integration) engines.emplace_back(id, setup);
+		else set_text(Rwidget_find(row, ("int." + id).c_str()), "Not available (nothing Odin installs into it)");
+	}
+	if (engines.empty()) {
+		if (Rwidget_get_child_count(box) == 0) {
+			const std::string xml = R"(<Label Class="dim" Wrap="true">No AI engine is installed. AI: Engines… says how to install one.</Label>)";
+			if (const Rid l = Rwidget_create_from_xml(xml.c_str(), xml.size()); l != R_INVALID_ID) Rwidget_add_child(box, l);
+		}
+		return;
+	}
+	const engine::SetupContext ctx = app_.engines().context();
+	run_async_slow([this, alive = std::weak_ptr<bool>(alive_), engines, ctx] {
+		std::vector<std::pair<std::string, std::string>> lines;
+		for (const auto& [id, setup] : engines) {
+			std::string error;
+			const engine::SetupIntegration in = setup->integration(ctx, setup->mcp_servers(ctx, error));
+			std::string line = !in.supported ? std::string("Not available")
+							   : in.installed ? (in.outdated ? "Installed, out of date" : std::string("Installed"))
+											  : std::string("Not installed");
+			if (in.supported && !in.what.empty()) line += " Â· " + in.what;
+			lines.emplace_back(id, line);
+		}
+		post_ui([this, alive, lines] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			const Rid box = find("set.integrations");
+			for (const auto& [id, line] : lines)
+				if (const Rid l = Rwidget_find(box, ("int." + id).c_str()); l != R_INVALID_ID) set_text(l, line);
+		});
+	});
 }
 
 void SettingsModal::write(std::string_view section, std::string_view key, const std::string& literal) {
@@ -662,12 +739,12 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 	}
 	case kClaudeExplorer:
 		c.claude_show_in_explorer = checked != 0;
-		write("claude", "show_in_explorer", toml_edit::boolean(c.claude_show_in_explorer));
+		write("sessions", "show_in_explorer", toml_edit::boolean(c.claude_show_in_explorer));
 		app_.refresh_chrome();
 		break;
 	case kClaudePanel:
 		c.claude_integration_panel = checked != 0;
-		write("claude", "integration_panel", toml_edit::boolean(c.claude_integration_panel));
+		write("sessions", "integration_panel", toml_edit::boolean(c.claude_integration_panel));
 		break;
 	case kKeepAwake:
 		c.ai_keep_awake = checked != 0;
@@ -721,10 +798,7 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 	}
 	case kAiDefault: {
 		if (filling_ || index < 0 || index >= static_cast<int>(ai_ids_.size())) break;
-		c.ai_engine = ai_ids_[static_cast<size_t>(index)];
-		write("ai", "engine", toml_edit::quote(c.ai_engine));
-		engine::Registry::get().set_default(c.ai_engine);
-		app_.status("New sessions start on {}.", engine::Registry::get().engine(c.ai_engine).name());
+		engine_switch::set_default(app_, ai_ids_[static_cast<size_t>(index)]);
 		fill_ai();
 		break;
 	}
@@ -738,12 +812,16 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		fill_ai();
 		break;
 	case kAiSave: save_ai_engine(); break;
-	case kClaudeInstall:
-		app_.commands().run("claude.integration.install");
+	case kAiSetup:
+		modal_->close();
+		app_.engines().open();
+		break;
+	case kClaudeInstall: // no button any more (ENGINE INTEGRATIONS: each engine's own in Engines)
+		app_.commands().run("ai.integration.install");
 		refresh_integration();
 		break;
 	case kClaudeUninstall:
-		app_.commands().run("claude.integration.uninstall");
+		app_.commands().run("ai.integration.uninstall");
 		refresh_integration();
 		break;
 	case kPanelAdd:
@@ -753,7 +831,7 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		break;
 	case kRuleRemove: {
 		const int at = rules_ != R_INVALID_ID ? Rlist_view_get_selected(rules_) : -1;
-		if (at >= 0 && static_cast<size_t>(at) < rule_ids_.size()) app_.claude().approvals().remove(rule_ids_[static_cast<size_t>(at)]);
+		if (at >= 0 && static_cast<size_t>(at) < rule_ids_.size()) app_.sessions().approvals().remove(rule_ids_[static_cast<size_t>(at)]);
 		else app_.status("Select a rule first.");
 		break;
 	}
@@ -1047,6 +1125,7 @@ void SettingsModal::fill_ai() {
 		if (item.is_default) xml += "<Border Class=\"chip\" Padding=\"6,0\" Slot.VAlign=\"Center\"><Label FontSize=\"10\" Class=\"t-violet\">DEFAULT</Label></Border>";
 		xml += "<Spacer Slot.Fill=\"1\"/>";
 		if (!item.is_default) xml += "<Button Name=\"use\" Class=\"pill\" Tooltip=\"New sessions start on it\">Make Default</Button>";
+		xml += "<Button Name=\"setup\" Class=\"pill\" Tooltip=\"Its MCP servers, agents, skills, integration and permission mode (the Engines window)\">Setup\xE2\x80\xA6</Button>";
 		xml += "<Button Name=\"configure\" Class=\"pill\" Tooltip=\"Its command, arguments, environment and model, below\">Configure</Button></HBox>";
 		xml += std::string("<Label Class=\"") + tone + "\" FontSize=\"12\" Wrap=\"true\">" + esc(item.status) + "</Label>";
 		if (!item.hint.empty())
@@ -1066,6 +1145,17 @@ void SettingsModal::fill_ai() {
 				const auto it = std::find(self->ai_ids_.begin(), self->ai_ids_.end(), r->id);
 				const int index = static_cast<int>(it - self->ai_ids_.begin());
 				post_ui([self, index] { self->changed(kAiDefault, 0, 0, index); });
+			}, r);
+		}
+		if (const Rid b = find_widget(row, "setup"); b != R_INVALID_ID) {
+			Rbutton_set_clicked_callback(b, [](Rid, void* u) {
+				auto* r = static_cast<EngineRow*>(u);
+				SettingsModal* self = r->self;
+				const std::string id = r->id;
+				post_ui([self, id] {
+					self->modal_->close();
+					self->app_.engines().open(id);
+				});
 			}, r);
 		}
 		if (const Rid b = find_widget(row, "configure"); b != R_INVALID_ID) {
@@ -1106,9 +1196,9 @@ void SettingsModal::show_ai_engine(int index) {
 	Rtext_input_set_text(find("set.ai.args"), join_words(p->args).c_str());
 	Rtext_input_set_text(find("set.ai.env"), join_words(p->env).c_str());
 	Rtext_input_set_text(find("set.ai.model"), p->model.c_str());
-	for (const char* name : { "set.ai.command", "set.ai.args", "set.ai.env" }) Rwidget_set_enabled(find(name), claude ? R_FALSE : R_TRUE);
+	for (const char* name : { "set.ai.command", "set.ai.args", "set.ai.env" }) Rwidget_set_enabled(find(name), R_TRUE);
 	std::string note;
-	if (claude) note = "Claude Code runs `claude` from the PATH; only its default model is set here.";
+	if (claude) note = "Claude Code runs this command (`claude` from the PATH by default; ODIN_CLAUDE_CMD overrides it), its arguments added to every session. ";
 	else if (!p->fallback.empty()) note = std::format("Not on the PATH: `{}` runs instead. ", join_words(p->fallback));
 	if (!claude && !p->modes.empty()) note += "Permission modes map onto its own. ";
 	if (!p->docs.empty()) note += p->docs;
@@ -1132,12 +1222,10 @@ void SettingsModal::save_ai_engine() {
 		c.ai_engines.back().id = id;
 		it = c.ai_engines.end() - 1;
 	}
-	const engine::EngineProfile* before = engine::Registry::get().engine(id).profile_of();
-	const bool claude = before && before->kind == engine::EngineKind::Claude;
 	const std::string section = "ai.engines." + id;
 	it->model = text_of("set.ai.model");
 	write(section, "model", toml_edit::quote(it->model));
-	if (!claude) {
+	{
 		const std::string command = text_of("set.ai.command");
 		const std::vector<std::string> args = split_words(text_of("set.ai.args")), env = split_words(text_of("set.ai.env"));
 		// only what differs from the built-in profile is written (the editor's defaults may change)

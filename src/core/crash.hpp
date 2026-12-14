@@ -134,6 +134,12 @@ uint32_t crc32(std::string_view data);
 // an exception caught where it would have ended a background thread: logged, and given to the
 // hook (Sentry, with consent); at most a few per process
 void report_exception(std::string_view where, std::string_view what);
+// runs fn; an exception it throws is reported as above ("<type>: <what>", where it happened) and
+// the editor goes on instead of ending: the boundaries of the editor's code (commands, posted UI
+// tasks, timers, workers, main)
+void guarded(std::string_view where, const std::function<void()>& fn);
+// "std::length_error: basic_string" (the type demangled where the platform can)
+std::string exception_text(const std::exception& e);
 using ErrorHook = void (*)(const char* where, const char* what);
 void set_error_hook(ErrorHook hook);
 

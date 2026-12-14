@@ -166,6 +166,13 @@ bool write(const fs::path& path, std::string_view data) {
 	return true;
 }
 
+bool append(const fs::path& path, std::string_view data) {
+	std::ofstream file(path, std::ios::binary | std::ios::app);
+	if (!file) return false;
+	file.write(data.data(), static_cast<std::streamsize>(data.size()));
+	return static_cast<bool>(file);
+}
+
 void utf8_process() {
 #ifdef _WIN32
 	std::setlocale(LC_CTYPE, ".UTF-8");

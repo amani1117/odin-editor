@@ -46,11 +46,11 @@ namespace ed {
 
 namespace fs = std::filesystem;
 
-namespace claude {
+namespace session {
 class ChangesTree;
 class ChatView;
 class Conversation;
-} // namespace claude
+} // namespace session
 
 class DiffPreview;
 class ModalPanel;
@@ -369,8 +369,8 @@ private:
 	bool bots_open_ = false;
 	size_t shown_threads_ = 0;
 	uint32_t mr_revision_ = 0;
-	std::unique_ptr<claude::Conversation> mr_conv_;
-	std::unique_ptr<claude::ChatView> mr_view_;
+	std::unique_ptr<session::Conversation> mr_conv_;
+	std::unique_ptr<session::ChatView> mr_view_;
 	ci::MergeRequest current_mr_; // the MR of the selected repository's branch
 	bool has_current_mr_ = false;
 
@@ -392,13 +392,13 @@ private:
 	std::unique_ptr<RichList> mr_rich_, mr_pipes_view_;
 	Rid mr_tab_overview_ = R_INVALID_ID, mr_tab_threads_ = R_INVALID_ID, mr_tab_pipes_ = R_INVALID_ID, mr_tab_changes_ = R_INVALID_ID;
 	Rid mr_threads_pane_ = R_INVALID_ID, mr_pipes_box_ = R_INVALID_ID, mr_changes_pane_ = R_INVALID_ID, mr_text_box_ = R_INVALID_ID;
-	std::unique_ptr<claude::ChangesTree> changes_tree_;
+	std::unique_ptr<session::ChangesTree> changes_tree_;
 	std::unique_ptr<DiffPreview> changes_preview_;
 	std::string changes_for_; // the MR whose changes the tree shows
 	// the thread cards: a note's text drawn by a ChatView of its own (fit to its text)
 	Rid thread_cards_ = R_INVALID_ID;
-	std::vector<std::unique_ptr<claude::Conversation>> note_convs_;
-	std::vector<std::unique_ptr<claude::ChatView>> note_views_;
+	std::vector<std::unique_ptr<session::Conversation>> note_convs_;
+	std::vector<std::unique_ptr<session::ChatView>> note_views_;
 	struct CardCtx {
 		CiCenter* self = nullptr;
 		int row = -1; // in thread_rows_

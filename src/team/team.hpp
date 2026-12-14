@@ -1,9 +1,11 @@
 // The team of the editor: the built-in teammates (team/teammate.cpp), the user's own
-// (<config>/teammates/<id>.md, also where a built-in one's changes are kept) and the
-// project's (<root>/.claude/agents/<id>.md, shared through the repository). Hands them
-// to Claude (an --agents file), draws their mascots in any color, keeps their notes.
+// (<config>/teammates/<id>.md, also where a built-in one's changes are kept), the engine in
+// use's own agents (engine::Setup::discover) and the project's (<root>/.claude/agents/<id>.md on
+// Claude Code, <root>/.odin/agents on an engine that keeps none: shared through the repository).
+// Hands them to Claude (an --agents file), draws their mascots in any color, keeps their notes.
 #pragma once
 
+#include "engine/engine_setup.hpp"
 #include "team/claude_config.hpp"
 #include "team/persona.hpp"
 #include "team/teammate.hpp"
@@ -45,6 +47,20 @@ public:
 	// whoever did it: the teammate of a subagent type, else Maestro (the face of the main session)
 	const team::Teammate& who(std::string_view subagent_type) const;
 	const team::Teammate& maestro() const;
+	// whose configuration the team reads: the engine in use's (engine::Setup: its own agents, skills, MCP
+	// servers, instructions). Its id, its name ("Claude Code", "Codex"), the folder at a project's top a bot made
+	// in Odin for the project goes in (".claude", ".kiro"; ".odin" for an engine that keeps no agents of its own)
+	// and its agents folders as the UI names them ("~/.claude/agents", ".claude/agents"; "" none)
+	std::string config_engine_id() const;
+	std::string config_engine_name() const;
+	std::string config_folder() const;
+	std::string user_agents_label() const;
+	std::string project_agents_label() const;
+	// the open workspace's (local) projects, as an engine::Setup reads them
+	engine::SetupContext setup_context() const;
+	// the editor's own bots as `engine`'s own agents ("" the engine in use; engine::Setup::publish_agents:
+	// Kiro, Antigravity, OpenCode), or removed from it; `message` says what was done or why not
+	bool publish_bots(const std::string& engine, bool publish, std::string& message);
 
 	// kept as a Markdown agent file (personal: <config>/teammates; project: <root>/.claude/agents).
 	// An agent the editor did not make (user / project / plugin): its face, tone and on/off in the
@@ -73,11 +89,25 @@ public:
 	// the editor's starter specialists (Revi, Fixo, Nó, Bugsy, Testa, Lancha) on or off
 	bool starter_pack() const { return starter_pack_; }
 	void set_starter_pack(bool on);
-	// what the user's Claude Code has besides the agents (for Maestro's roster)
+	// what the engine in use has besides the agents (for Maestro's roster)
 	const std::vector<team::Skill>& skills() const { return skills_; }
 	const std::vector<std::string>& mcp_servers() const { return mcp_servers_; }
-	// Maestro's roster (claude_config's maestro_section); prefix: how the editor's own are named
-	std::string maestro_roster(std::string_view prefix = {}) const;
+	// each engine's skills (engine::Setup's discovery, read on a worker when the team is read again and
+	// when the Engines window reads an engine): the roster's "Skills by engine", the bots' checks, handoffs
+	const std::vector<team::EngineSkills>& engine_skills() const { return engine_skills_; }
+	void set_engine_skills(team::EngineSkills skills);
+	// the engine a bot runs on as its skills go: `engine`, else its own, else the default one
+	std::string skills_engine(const team::Teammate& t, const std::string& engine = {}) const;
+	// its declared skills its engine lacks (none when that engine's skills are not read yet)
+	std::vector<std::string> missing_skills(const team::Teammate& t) const;
+	// what the bot is told of its skills on `engine` (team::skills_handoff), "" nothing
+	std::string skills_handoff(const team::Teammate& t, const std::string& engine) const;
+	// Maestro's roster (claude_config's maestro_section); prefix: how the editor's own are named;
+	// `session_engine`: the engine Maestro's session runs on ("" the default one)
+	std::string maestro_roster(std::string_view prefix = {}, const std::string& session_engine = {}) const;
+	// Maestro's whole prompt for a session on `session_engine` (its instructions or the adaptive thin layer,
+	// tone, notes, the roster written for that engine): what it carries to an engine other than Claude Code
+	std::string maestro_prompt(const std::string& session_engine) const;
 	// the editor's own teammates as agent files for its Claude Code plugin (<id>.md, prompt included)
 	std::vector<std::pair<std::string, std::string>> plugin_agents() const;
 	// where the editor keeps a teammate of its own (<config>/teammates/<id>.md) and the overrides of the
@@ -159,6 +189,10 @@ private:
 	bool starter_pack_ = false; // off until the user turns it on: the roster is their own agents and Maestro
 	std::vector<team::Skill> skills_;
 	std::vector<std::string> mcp_servers_;
+	std::vector<team::EngineSkills> engine_skills_;
+	int skills_generation_ = 0;
+	// every engine a bot runs on (and Claude Code, the default one): their skills read again on a worker
+	void refresh_engine_skills();
 	std::string discovery_stamp_; // the agent folders' times when read: a session start reads them again when they moved
 	std::string discovery_stamp() const;
 	void save_looks() const;
@@ -176,8 +210,11 @@ private:
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	fs::path profile_file(const std::string& hash) const;
 	void save_profile() const;
-	// the orchestrator's prompt for this mode (adaptive: a thin layer over the user's CLAUDE.md)
-	std::vector<team::Teammate> roster_for_agents(std::string_view prefix, std::string& maestro_extra) const;
+	// the orchestrator's prompt for this mode (adaptive: a thin layer over the user's own setup), for a
+	// session on `session_engine`
+	std::vector<team::Teammate> roster_for_agents(std::string_view prefix, std::string& maestro_extra, const std::string& session_engine = {}) const;
+	// how the texts name where the user's workflow is written (team::setup_source of the config engine)
+	std::string setup_source() const;
 };
 
 } // namespace ed

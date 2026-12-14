@@ -6,7 +6,7 @@
 //   the agent streams session/update notifications (message and thought chunks, tool calls
 //   and their updates with diffs, the plan, the mode) and asks session/request_permission
 //
-// The editor's conversation model reads Claude Code's stream-json (claude/agent_protocol), so
+// The editor's conversation model reads Claude Code's stream-json (session/agent_protocol), so
 // the client translates ACP into those lines: text and thoughts stream as stream_event deltas
 // and end as one assistant message; a tool call is an assistant tool_use named the way the
 // editor knows tools (Edit, Write, Read, Bash, Grep, WebFetch, TodoWrite for the plan) and

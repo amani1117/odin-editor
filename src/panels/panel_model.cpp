@@ -2,6 +2,7 @@
 
 #include "core/files.hpp"
 #include "core/json.hpp"
+#include "engine/engine.hpp"
 
 #include <algorithm>
 #include <format>
@@ -224,8 +225,8 @@ PanelState claude_events_panel(std::string_view jsonl, size_t max_sessions, long
 		item.label = s->cwd.empty() ? s->id.substr(0, 8) : files::name_of(s->cwd);
 		item.subtitle = s->cwd;
 		item.updated_at = s->time;
-		item.badge = s->engine.empty() ? std::string("claude") : s->engine;
-		// Notification: Claude waits for an answer (a permission, an idle prompt); Stop: the turn ended
+		item.badge = engine::record_engine(s->engine); // a record without an engine is Claude Code's (its plugin's hooks)
+		// Notification: the session waits for an answer (a permission, an idle prompt); Stop: the turn ended
 		if (s->last_event == "Notification") {
 			item.state = ItemState::Attention;
 			item.message = s->message.empty() ? std::string("Waiting for you") : s->message;

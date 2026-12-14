@@ -55,7 +55,7 @@ ToolCheck check_tools(const std::vector<ServerReport>& servers, bool reported);
 // Odin tools the assistant runs without an approval card: those that only read, or only show
 // something (a file, a view, git's resolver); every other one asks like in any session
 bool auto_allowed(std::string_view tool_name);
-// the changes that ask the user themselves (a card in the drawer with the diff: teammate_set, teammate_create, workflow_set)
+// the changes that ask the user themselves (a card in the drawer with the diff: teammate_set, teammate_create, workflow_set, engine_mcp_add, engine_mcp_remove)
 bool asks_itself(std::string_view tool_name);
 
 // a palette command that quits, deletes, resets, discards, removes, signs out...: run_editor_command

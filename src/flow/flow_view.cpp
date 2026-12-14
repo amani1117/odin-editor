@@ -337,7 +337,10 @@ flow::CardText FlowGraphView::card_text(const flow::Node& n, const Face& face) c
 	flow::CardWho who;
 	who.name = face.name;
 	who.bot = face.bot;
-	who.engine = n.engine.empty() ? std::string() : (engine_name ? engine_name(n.engine) : n.engine);
+	// a node without an engine is a choice ("the engine in use"): while it is still to run or running, the
+	// engine in use names it (it follows a switch at the next paint); once ended, it is left unnamed
+	if (!n.engine.empty()) who.engine = engine_name ? engine_name(n.engine) : n.engine;
+	else if (engine_name && !flow::finished(n.state)) who.engine = engine_name({});
 	who.session_title = face.session_title;
 	return flow::card_text(n, who);
 }

@@ -25,11 +25,11 @@ namespace ed {
 class EditorApp;
 class ModalPanel;
 
-namespace claude {
+namespace session {
 class ChangesTree;
 class ChatView;
 class Conversation;
-} // namespace claude
+} // namespace session
 
 class NewMrSheet {
 public:
@@ -109,9 +109,9 @@ private:
 	Rid warn_box_ = R_INVALID_ID, warn_ = R_INVALID_ID, warn_push_ = R_INVALID_ID, warn_open_ = R_INVALID_ID;
 	Rid error_box_ = R_INVALID_ID, error_ = R_INVALID_ID, status_ = R_INVALID_ID, where_ = R_INVALID_ID, stat_ = R_INVALID_ID;
 	Rid commits_ = R_INVALID_ID, files_ = R_INVALID_ID, desc_box_ = R_INVALID_ID, preview_box_ = R_INVALID_ID, branch_pick_ = R_INVALID_ID;
-	std::unique_ptr<claude::ChangesTree> tree_;
-	std::unique_ptr<claude::Conversation> conv_;
-	std::unique_ptr<claude::ChatView> view_;
+	std::unique_ptr<session::ChangesTree> tree_;
+	std::unique_ptr<session::Conversation> conv_;
+	std::unique_ptr<session::ChatView> view_;
 	uint32_t revision_ = 0;
 	std::vector<std::unique_ptr<ChipCtx>> chip_ctx_[kKinds];
 

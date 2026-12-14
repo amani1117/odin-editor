@@ -1,6 +1,7 @@
 #include "flow/flow_model.hpp"
 
 #include "core/files.hpp"
+#include "engine/engine_catalog.hpp"
 #include "flow/flow_yaml.hpp"
 
 #include <algorithm>
@@ -1377,6 +1378,7 @@ std::string build_package(const PackageInput& in) {
 	if (!in.notebook.empty()) out += "\n## Flow notebook (goal, decisions, every step's report)\n" + trim_notebook(in.notebook, in.notebook_chars) + "\n";
 	if (!in.rules.empty())
 		out += "\n## The project's rules (" + (in.rules_source.empty() ? std::string("CLAUDE.md") : in.rules_source) + ", follow them)\n" + in.rules + "\n";
+	if (!in.skills.empty()) out += "\n" + in.skills;
 	out += "\n" + report_contract(in.vocab, in.user_vocab);
 	return out;
 }
@@ -1409,20 +1411,53 @@ std::string status_reminder(const Vocabulary& vocab) {
 
 std::string project_rules(const fs::path& cwd, std::string_view engine, std::string& source, size_t max_chars) {
 	source.clear();
-	if (engine.empty() || engine == "claude") return {}; // Claude Code reads CLAUDE.md itself
-	// from the folder up to the repository's top: CLAUDE.md, else AGENTS.md (Codex reads AGENTS.md itself: pointed to)
+	// the instructions files each engine reads itself (its profile's instructions_files): the target's are left to
+	// it, another engine's are carried (CLAUDE.md to Codex, AGENTS.md to Claude Code). "" is a record's Claude Code
+	const std::string id = engine.empty() ? std::string("claude") : std::string(engine);
+	const std::vector<engine::EngineProfile> profiles = engine::builtin_profiles();
+	const engine::EngineProfile* target = engine::find_profile(profiles, id);
+	auto reads = [&](const std::string& name) {
+		return target && std::find(target->instructions_files.begin(), target->instructions_files.end(), name) != target->instructions_files.end();
+	};
+	// every engine's files at a project's top, in the catalog's order (CLAUDE.md first); a folder's (Kiro's steering) aside
+	std::vector<std::string> names;
+	for (const engine::EngineProfile& p : profiles) {
+		for (const std::string& f : p.instructions_files) {
+			if (f.find('*') == std::string::npos && std::find(names.begin(), names.end(), f) == names.end()) names.push_back(f);
+		}
+	}
+	// from the folder up to the repository's top: the nearest folder with any of them
 	std::error_code ec;
 	for (fs::path dir = cwd; !dir.empty(); dir = dir.parent_path()) {
-		for (const char* name : { "CLAUDE.md", ".claude/CLAUDE.md" }) {
+		std::vector<std::pair<std::string, std::string>> own, other; // name, text
+		std::vector<fs::path> own_files;
+		for (const std::string& name : names) {
 			const fs::path f = dir / name;
 			std::string text;
-			if (fs::is_regular_file(f, ec) && files::read(f, text) && !text.empty()) {
-				source = files::generic(f);
-				const bool has_agents = fs::is_regular_file(dir / "AGENTS.md", ec);
-				std::string out = cut(text, max_chars);
-				if (has_agents && engine == "codex") out += "\n(AGENTS.md in " + files::generic(dir) + " applies too: Codex reads it itself.)";
-				return out;
+			if (!fs::is_regular_file(f, ec) || !files::read(f, text) || text.empty()) continue;
+			if (reads(name)) {
+				own.emplace_back(name, text);
+				own_files.push_back(f);
+			} else {
+				other.emplace_back(name, text);
 			}
+		}
+		if (!own.empty() || !other.empty()) {
+			std::string out;
+			for (const auto& [name, text] : other) {
+				const fs::path f = dir / name;
+				// already in what it reads: the same file (a link), the same text, or @-imported by its own file
+				const bool same = std::any_of(own_files.begin(), own_files.end(), [&](const fs::path& o) { return fs::equivalent(o, f, ec); }) ||
+					std::any_of(own.begin(), own.end(), [&](const auto& o) { return o.second == text || o.second.find("@" + name) != std::string::npos; });
+				if (same) continue;
+				source = files::generic(f);
+				out = cut(text, max_chars);
+				break;
+			}
+			if (out.empty()) return {};
+			for (const auto& [name, text] : own)
+				out += "\n(" + name + " in " + files::generic(dir) + " applies too: " + (target ? engine::short_name(*target) : id) + " reads it itself.)";
+			return out;
 		}
 		if (fs::exists(dir / ".git", ec) || dir == dir.parent_path()) break;
 	}
@@ -1441,6 +1476,7 @@ std::string handoff_prompt(const Handoff& h) {
 	}
 	if (!h.cwd.empty()) out += "\nYou work in " + h.cwd + ", the caller's checkout: read the files yourself, `git diff` shows the work in progress.\n";
 	if (!h.rules.empty()) out += "\n## The project's rules (" + (h.rules_source.empty() ? std::string("CLAUDE.md") : h.rules_source) + ", follow them)\n" + h.rules + "\n";
+	if (!h.skills.empty()) out += "\n" + h.skills;
 	out += "\n" + (light ? report_contract_light(h.vocab, h.user_vocab) : report_contract(h.vocab, h.user_vocab));
 	return out;
 }
@@ -1506,6 +1542,10 @@ std::string resolve_model(std::string_view wanted, const std::vector<ModelOption
 		error = std::format("model \"{}\" is not available on this engine (with your account): it offers {}", wanted, join(names, ", "));
 	}
 	return {};
+}
+
+std::string models_engine(std::string_view asked, std::string_view default_id) {
+	return std::string(asked.empty() ? default_id : asked);
 }
 
 // ---------------------------------------------------------------------------

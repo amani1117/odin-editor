@@ -883,7 +883,7 @@ std::vector<std::pair<std::string, std::string>> bundle_entries() {
 		"Version: odin-editor {} (commit {})\nOS: {}\nArch: {}\nGPU: {}\n\n"
 		"What is in this zip: the editor's logs (odin.log, odin-server.log, daemon.log) and its latest crash reports.\n"
 		"Home folder paths are written as ~, e-mail addresses and tokens (GitLab, GitHub, Anthropic...) are removed.\n"
-		"No prompt, no file content, no Claude transcript, no minidump is included.\n"
+		"No prompt, no file content, no session transcript, no minidump is included.\n"
 		"Read it before you send it: it is plain text.\n",
 		version(), commit(), g_state.os[0] ? g_state.os : os_description(), arch(), g_state.gpu[0] ? g_state.gpu : "(not known)");
 	entries.emplace_back("README.txt", std::move(readme));
@@ -998,6 +998,29 @@ void report_exception(std::string_view where, std::string_view what) {
 	static std::atomic<int> sent{ 0 };
 	if (sent.fetch_add(1) >= 10) return;
 	if (ErrorHook hook = g_error_hook.load()) hook(std::string(where).c_str(), clean.c_str());
+}
+
+std::string exception_text(const std::exception& e) {
+	std::string type = typeid(e).name();
+#ifdef ED_HAS_CXXABI
+	int status = 0;
+	if (char* d = abi::__cxa_demangle(type.c_str(), nullptr, nullptr, &status)) {
+		type = d;
+		std::free(d);
+	}
+#endif
+	return type + ": " + e.what();
+}
+
+void guarded(std::string_view where, const std::function<void()>& fn) {
+	if (!fn) return;
+	try {
+		fn();
+	} catch (const std::exception& e) {
+		report_exception(where, exception_text(e));
+	} catch (...) {
+		report_exception(where, "an exception of an unknown type");
+	}
 }
 
 bool crash_test_allowed() {

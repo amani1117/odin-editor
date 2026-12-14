@@ -2,11 +2,11 @@
 #include "workspace/file_kind_ui.hpp"
 
 #include "app/editor_app.hpp"
-#include "claude/changes_tree.hpp"
+#include "session/changes_tree.hpp"
 #include "editor/document_manager.hpp"
 #include "git/diff_preview.hpp"
 #include "git/diff_view.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/sessions.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
 #include "git/git.hpp"
@@ -71,8 +71,8 @@ void GitStudio::init() {
 	}
 
 	// the files as folder trees, one top row per section
-	files_ = std::make_unique<claude::ChangesTree>(app_, tree_);
-	files_->on_open = [this](const claude::ChangesTree::Target& t) {
+	files_ = std::make_unique<session::ChangesTree>(app_, tree_);
+	files_->on_open = [this](const session::ChangesTree::Target& t) {
 		if (t.files.empty()) return;
 		const auto* f = t.files.front();
 		for (int s = 0; s < 4; ++s) {
@@ -90,7 +90,7 @@ void GitStudio::init() {
 		default: return false;
 		}
 	};
-	files_->on_menu = [this](const claude::ChangesTree::Target& t, Rid menu) {
+	files_->on_menu = [this](const session::ChangesTree::Target& t, Rid menu) {
 		// the row clicked: its files (a folder, a section: every file in it)
 		hovered_.clear();
 		for (int s = 0; s < 4; ++s) {
@@ -103,7 +103,7 @@ void GitStudio::init() {
 			if (!on) Rwidget_set_enabled(item, R_FALSE);
 		};
 		const bool staged = t.group == section_key(1);
-		const bool file = t.kind == claude::ChangesTree::Target::Kind::File;
+		const bool file = t.kind == session::ChangesTree::Target::Kind::File;
 		add("Open Diff  (D)", [](Rid, void* u) { static_cast<GitStudio*>(u)->hover_action("diff"); }, file);
 		if (file && t.group != section_key(3)) {
 			const Rid item = Rmenu_add_item(menu, "Open File");
@@ -117,7 +117,7 @@ void GitStudio::init() {
 		add("Copy Path", [](Rid, void* u) { static_cast<GitStudio*>(u)->hover_action("copy"); }, file);
 	};
 	// the hovered row's actions (stage / unstage / discard / diff), at its right end
-	files_->on_hover = [this](const claude::ChangesTree::Target* t, float top, float height) {
+	files_->on_hover = [this](const session::ChangesTree::Target* t, float top, float height) {
 		if (!t) {
 			// the pointer went onto the bar itself: it stays
 			if (hoverbar_ != R_INVALID_ID && Rwidget_is_hovered(hoverbar_)) return;
@@ -125,7 +125,7 @@ void GitStudio::init() {
 			return;
 		}
 		hovered_.clear();
-		hovered_file_ = t->kind == claude::ChangesTree::Target::Kind::File;
+		hovered_file_ = t->kind == session::ChangesTree::Target::Kind::File;
 		for (int s = 0; s < 4; ++s) {
 			if (t->group != section_key(s)) continue;
 			for (const auto* f : t->files) hovered_.push_back({ static_cast<Section>(s), f->id });
@@ -287,7 +287,7 @@ void GitStudio::set_operation(const std::string& line, const gitmodel::Operation
 	if (line.empty()) return;
 	set_text(find_widget(root_, "git.op.line"), line);
 	set_visible(find_widget(root_, "git.op.resolve"), conflicts > 0);
-	set_visible(find_widget(root_, "git.op.claude"), conflicts > 0 && app_.claude().can_draft()); // only with a session to ask
+	set_visible(find_widget(root_, "git.op.claude"), conflicts > 0 && app_.sessions().can_draft()); // only with a session to ask
 	using Kind = gitmodel::Operation::Kind;
 	const char* verb = op.kind == Kind::None ? "merge" : gitmodel::operation_verb(op.kind);
 	std::string go = std::string("Continue ") + verb;
@@ -351,7 +351,7 @@ void GitStudio::update() {
 		Rwidget_set_enabled(find_widget(root_, "git.commit.push"), staged > 0 || amend() ? R_TRUE : R_FALSE);
 	}
 
-	// the sections as folder trees (claude/changes_tree): a top row per section, Finder folders,
+	// the sections as folder trees (session/changes_tree): a top row per section, Finder folders,
 	// the state as a colored pill; the selection is kept by section + path
 	if (!files_) return;
 	// unchanged status: the tree, its selection, the hover bar and the preview stay
@@ -406,10 +406,10 @@ void GitStudio::update() {
 	}
 	std::vector<std::string> selected;
 	for (const auto& t : files_->selection()) {
-		if (t.kind == claude::ChangesTree::Target::Kind::File && !t.files.empty()) selected.push_back(t.group + "\x1f" + t.files.front()->id);
+		if (t.kind == session::ChangesTree::Target::Kind::File && !t.files.empty()) selected.push_back(t.group + "\x1f" + t.files.front()->id);
 	}
-	std::vector<claude::ChangesTree::Group> groups;
-	std::vector<claude::ChangesTree::File> files;
+	std::vector<session::ChangesTree::Group> groups;
+	std::vector<session::ChangesTree::File> files;
 	struct SectionInfo {
 		Section section;
 		const char* title;
@@ -428,7 +428,7 @@ void GitStudio::update() {
 				const auto it = untracked_files_.find(e.path + "/");
 				if (it != untracked_files_.end() && !it->second.empty()) {
 					for (const std::string& path : it->second) {
-						claude::ChangesTree::File f;
+						session::ChangesTree::File f;
 						f.group = section_key(si);
 						f.id = path;
 						f.rel = path;
@@ -447,7 +447,7 @@ void GitStudio::update() {
 			else if (info.section == Section::Modified) letter = e.worktree == 'D' ? 'D' : 'M';
 			else if (info.section == Section::Untracked) letter = 'U';
 			else letter = '!';
-			claude::ChangesTree::File f;
+			session::ChangesTree::File f;
 			f.group = section_key(si);
 			f.id = e.path;
 			f.rel = e.path;
@@ -469,7 +469,7 @@ void GitStudio::update() {
 			files.push_back(std::move(f));
 		}
 		if (count == 0) continue;
-		claude::ChangesTree::Group g;
+		session::ChangesTree::Group g;
 		g.key = section_key(si);
 		g.title = info.title;
 		g.index = si;

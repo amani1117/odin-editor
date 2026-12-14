@@ -4,7 +4,7 @@
 
 #include "core/appearance.hpp"
 #include "workspace/file_tree_view.hpp"
-#include "claude/approvals.hpp"
+#include "session/approvals.hpp"
 #include "inbox/inbox.hpp"
 #include "board/board.hpp"
 #include "board/background.hpp"
@@ -12,13 +12,15 @@
 #include "agentmsg/agentmsg_center.hpp"
 #include <ctime>
 #include "routines/routine_center.hpp"
+#include "engine/engine_switcher.hpp"
+#include "engine/engines_window.hpp"
 #include "account/account.hpp"
 #include "account/account_drawer.hpp"
 #include "assistant/assistant.hpp"
 #include "engine/acp_engine.hpp"
 #include "engine/engine.hpp"
 #include "team/team.hpp"
-#include "claude/question_dialog.hpp"
+#include "session/question_dialog.hpp"
 #include "app/editor_bridge.hpp"
 #include "app/clone_sheet.hpp"
 #include "app/crash_sheet.hpp"
@@ -30,9 +32,9 @@
 #include "app/session.hpp"
 #include "app/status_bar.hpp"
 #include "core/power.hpp"
-#include "claude/agent_view.hpp"
-#include "claude/claude_sessions.hpp"
-#include "claude/session_workspace.hpp"
+#include "session/agent_view.hpp"
+#include "session/sessions.hpp"
+#include "session/session_workspace.hpp"
 #include "app/shortcuts_page.hpp"
 #include "core/draggable.hpp"
 #include "core/modal_panel.hpp"
@@ -153,8 +155,8 @@ void EditorApp::refresh_shortcut_hints() {
 void EditorApp::refresh_chrome() {
 	if (status_bar_) status_bar_->refresh();
 	// the toolbar's inspector badge follows the session in front (another session's tab: its counts)
-	if (claude_) {
-		if (claude::AgentView* v = claude_->focus_view()) v->update_inspector(false);
+	if (sessions_) {
+		if (session::AgentView* v = sessions_->focus_view()) v->update_inspector(false);
 		else set_visible(widget("header.inspector.badge"), false);
 	}
 }
@@ -326,7 +328,7 @@ void EditorApp::on_frame(double, void* user_data) {
 	}
 	app->status_bar_->refresh_position();
 	app->explorer_->refit(); // labels fitted to the sidebar's width (cheap when it did not change)
-	app->claude_->refit();
+	app->sessions_->refit();
 	app->team().refit_strip(); // TEAM rows fitted to the sidebar's width
 	// back from another program: what it changed on disk shows up (no polling)
 	const bool active = Rwindow_is_active(app->window_) != 0;
@@ -412,7 +414,7 @@ int EditorApp::run_automated(int frames) {
 				if (Document* doc = docs_->current())
 					doc->set_cursor({ std::max(0, std::atoi(args.c_str()) - 1), colon == std::string::npos ? 0 : std::max(0, std::atoi(args.c_str() + colon + 1) - 1) });
 			}
-			else if (command.starts_with("drop:")) claude_->drop_files({ fs::path(std::string(command.substr(5))) }); // a file dropped on the agent tab
+			else if (command.starts_with("drop:")) sessions_->drop_files({ fs::path(std::string(command.substr(5))) }); // a file dropped on the agent tab
 			else if (command.starts_with("assistant:")) assistant_->ask(std::string(command.substr(10))); // a message to the Odin Assistant (tests)
 			else if (command.starts_with("ascard:")) assistant_->test(std::string(command.substr(7))); // the assistant's newest card: apply, cancel, undo, dump
 			else if (command.starts_with("treeselect:")) { // treeselect:a|b, FILE EXPLORER rows selected (several: what Mod+click does)
@@ -426,8 +428,8 @@ int EditorApp::run_automated(int frames) {
 				explorer_->select_rows(keys);
 			}
 			else if (command.starts_with("clip:")) { // clip:text, a clip saved in the session in front (tests)
-				const claude::AgentView* v = claude_->focus_view();
-				if (v) claude_->save_clip(v->key(), -1, std::string(command.substr(5)), "Maestro", "\xF0\x9F\xA6\x89");
+				const session::AgentView* v = sessions_->focus_view();
+				if (v) sessions_->save_clip(v->key(), -1, std::string(command.substr(5)), "Maestro", "\xF0\x9F\xA6\x89");
 			}
 			else if (command.starts_with("size:")) {
 				// size:w:h — the window's size (captures at other widths)
@@ -449,33 +451,33 @@ int EditorApp::run_automated(int frames) {
 				}
 			}
 			else if (command == "stall:resume" || command == "stall:stop") { // the stall notice's buttons (tests)
-				if (claude::AgentView* v = claude_->focus_view()) command == "stall:stop" ? v->stop_stalled() : v->resume_stalled();
+				if (session::AgentView* v = sessions_->focus_view()) command == "stall:stop" ? v->stop_stalled() : v->resume_stalled();
 			}
 			else if (command == "limit:resume" || command == "limit:cancel" || command == "limit:state") { // the usage-limit card (tests)
-				if (claude::AgentView* v = claude_->focus_view()) {
+				if (session::AgentView* v = sessions_->focus_view()) {
 					if (command == "limit:resume") v->resume_after_limit(false);
 					else if (command == "limit:cancel") v->cancel_auto_resume();
 					else std::fprintf(stderr, "limit:state paused=%d label=\"%s\" resume_at=%lld\n", v->paused() ? 1 : 0, v->paused_label().c_str(),
 						static_cast<long long>(v->resume_at()));
 				}
 			}
-			else if (command.starts_with("session:")) claude_->focus_session(std::string(command.substr(8)), workspace_->current_root()); // a session of Claude Code's history, opened (benchmarks)
+			else if (command.starts_with("session:")) sessions_->focus_session(std::string(command.substr(8)), workspace_->current_root()); // a session of Claude Code's history, opened (benchmarks)
 			else if (command == "skillsheet") { // the focused session's first skill, in its sheet (tests, screenshots)
-				if (claude::AgentView* v = claude_->focus_view()) v->open_first_skill();
+				if (session::AgentView* v = sessions_->focus_view()) v->open_first_skill();
 			}
 			else if (command.starts_with("chatfind:")) { // chatfind:text, the focused chat's first match selected (tests)
-				if (claude::AgentView* v = claude_->focus_view()) v->test_find(std::string(command.substr(9)));
+				if (session::AgentView* v = sessions_->focus_view()) v->test_find(std::string(command.substr(9)));
 			}
 			else if (command == "subagent") { // the focused session's first agent, in its viewer (tests)
-				if (claude::AgentView* v = claude_->focus_view()) v->open_first_agent();
+				if (session::AgentView* v = sessions_->focus_view()) v->open_first_agent();
 			}
 			else if (command.starts_with("answer:")) bridge_->answer_question(std::string(command.substr(7))); // Claude's ask_user dialog
-			else if (command.starts_with("ask:")) claude::QuestionDialog::answer_open(std::string(command.substr(4))); // Claude's AskUserQuestion dialog
+			else if (command.starts_with("ask:")) session::QuestionDialog::answer_open(std::string(command.substr(4))); // Claude's AskUserQuestion dialog
 			else if (command == "decline") bridge_->answer_question({}, true);
 			else if (command == "changes:expand") { // every folder of the changes trees open (tests)
-				if (claude::AgentView* v = claude_->focus_view()) v->expand_changes();
+				if (session::AgentView* v = sessions_->focus_view()) v->expand_changes();
 			} else if (command.starts_with("stoptask:")) { // a background task's ✕ (tests)
-				if (claude::AgentView* v = claude_->focus_view()) v->stop_task(std::string(command.substr(9)));
+				if (session::AgentView* v = sessions_->focus_view()) v->stop_task(std::string(command.substr(9)));
 			}
 			else if (command.starts_with("routine:")) routines_->run_now(std::string(command.substr(8))); // a routine run now (tests)
 			else if (command.starts_with("browser:")) browser_->test(std::string(command.substr(8))); // browser:open:URL, browser:session:URL, browser:hover:SEL, browser:pick:SEL, browser:device:mobile
@@ -501,7 +503,7 @@ int EditorApp::run_automated(int frames) {
 				item.time = static_cast<int64_t>(std::time(nullptr)) - 300;
 				inbox_->add(std::move(item), false);
 			}
-			else if (command == "rule:save" || command == "rule:cancel") claude::Approvals::test_close(command == "rule:save"); // the rule editor's buttons
+			else if (command == "rule:save" || command == "rule:cancel") session::Approvals::test_close(command == "rule:save"); // the rule editor's buttons
 			else if (command.starts_with("ci:")) ci_->open(std::string(command.substr(3))); // Pipelines & MRs: pipelines, mrs, mine, review
 			else if (command.starts_with("cisel:")) ci_->test_select(std::atoi(std::string(command.substr(6)).c_str()));
 			else if (command.starts_with("ciact:")) ci_->test_action(std::string(command.substr(6)));
@@ -512,7 +514,9 @@ int EditorApp::run_automated(int frames) {
 				else hub_->open(t == "skills" ? Hub::Tab::Skills : t == "memory" ? Hub::Tab::Memory : t == "packs" ? Hub::Tab::Packs : t == "kiro" ? Hub::Tab::Kiro : t == "team" ? Hub::Tab::Team : Hub::Tab::Connectors);
 			}
 			else if (command.starts_with("account:")) account_->test(std::string(command.substr(8))); // account:password:<email>:<password>, account:dump
-			else if (command.starts_with("engine:")) claude_->new_session(workspace_->current_root(), "maestro", std::string(command.substr(7))); // a session on that engine (tests)
+			else if (command.starts_with("engine:")) sessions_->new_session(workspace_->current_root(), "maestro", std::string(command.substr(7))); // a session on that engine (tests)
+			else if (command.starts_with("engine-switch:")) engine_switcher_->test(std::string(command.substr(14))); // open, use:<id>, dump
+			else if (command.starts_with("engines:")) engines_->test(std::string(command.substr(8))); // engines:open[:id], tab:<id>, add:<name>=<cmd>, remove:<name>, mode:<m>, dump
 			else if (command.starts_with("hubsel:")) hub_->test_select(std::atoi(std::string(command.substr(7)).c_str()));
 			else if (command.starts_with("hubact:")) hub_->test_action(std::string(command.substr(7)));
 			else if (command == "hubdump") std::fprintf(stderr, "%s", hub_->test_dump().c_str());
@@ -698,7 +702,7 @@ int EditorApp::run(int argc, char** argv) {
 	palette_ = std::make_unique<Palette>(*this);
 	git_ = std::make_unique<Git>(*this);
 	terminal_ = std::make_unique<TerminalPanel>(*this);
-	claude_ = std::make_unique<ClaudeSessions>(*this);
+	sessions_ = std::make_unique<Sessions>(*this);
 	lsp_ = std::make_unique<LspManager>(*this);
 	debugger_ = std::make_unique<Debugger>(*this);
 	run_ = std::make_unique<RunCenter>(*this);
@@ -721,11 +725,15 @@ int EditorApp::run(int argc, char** argv) {
 	browser_ = std::make_unique<browser::Browser>(*this);
 	// the bridge first: the sessions restored at startup start Claude with its endpoint
 	modules_ = { bridge_.get(), layout_.get(), status_bar_.get(), keymap_.get(), docs_.get(), workspace_.get(), explorer_.get(),
-		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), claude_.get(),
+		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), sessions_.get(),
 		lsp_.get(), debugger_.get(), run_.get(), containers_.get(), ci_.get(), account_.get(), account_drawer_.get(), hub_.get(), inbox_.get(), board_.get(), routines_.get(), background_.get(), session_.get(), panels_.get(), remote_.get() };
 
 	modules_.push_back(browser_.get());
 	modules_.push_back(flows_.get());
+	engines_ = std::make_unique<EnginesWindow>(*this); // "AI: Engines…" (its models from the flows' cache)
+	modules_.push_back(engines_.get());
+	engine_switcher_ = std::make_unique<EngineSwitcher>(*this); // "AI: Switch Engine…" (Mod+Alt+E, the status bar's engine)
+	modules_.push_back(engine_switcher_.get());
 	modules_.push_back(agentmsg_.get()); // after flows: it starts queued tasks through them
 	crash_sheet_ = std::make_unique<CrashSheet>(*this); // the last crash's sheet, Help: Report a Problem…
 	modules_.push_back(crash_sheet_.get());
@@ -759,7 +767,7 @@ int EditorApp::run(int argc, char** argv) {
 	// start screen, the Claude sessions to pick from (the last project is kept for "Back to Project")
 	std::error_code error;
 	const std::vector<std::string> args(argv + 1, argv + argc);
-	if (claude::start_mode(args) == claude::StartMode::Project) {
+	if (session::start_mode(args) == session::StartMode::Project) {
 		for (const std::string& arg : args) {
 			if (arg.empty() || arg[0] == '-') continue;
 			if (remote::is_uri(arg)) remote_->open_folder(arg); // odin-editor ssh://host/path
@@ -768,7 +776,7 @@ int EditorApp::run(int argc, char** argv) {
 		}
 	} else {
 		session_->restore(false);
-		claude_->show_start_screen();
+		sessions_->show_start_screen();
 	}
 	// `--target=<key>` (New Window with Target…): this window connects there and asks for a folder
 	for (const std::string& arg : args)

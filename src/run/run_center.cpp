@@ -6,7 +6,7 @@
 
 #include "app/editor_app.hpp"
 #include "browser/browser.hpp"
-#include "claude/builds.hpp"
+#include "session/builds.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
@@ -364,7 +364,7 @@ void RunCenter::compose_action(const run::Target& t, std::vector<std::string> ar
 		post_ui([this, alive, id, file, r, what, argv] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
-			std::string out = claude::strip_ansi(r.out + r.err);
+			std::string out = session::strip_ansi(r.out + r.err);
 			if (!r.started) out = "docker could not be started: is Docker installed and in the PATH?\n";
 			if (!out.empty()) append(id, out.back() == '\n' ? out : out + "\n");
 			if (r.exit_code != 0 && r.started) note(id, std::format("({} failed: exit {})", what, r.exit_code));
@@ -510,7 +510,7 @@ void RunCenter::append(const std::string& id, std::string_view chunk) {
 		if (nl == std::string::npos) break;
 		std::string line = log.partial.substr(start, nl - start);
 		if (!line.empty() && line.back() == '\r') line.pop_back();
-		line = run::without_timestamp(claude::strip_ansi(line));
+		line = run::without_timestamp(session::strip_ansi(line));
 		// a program on a remote saying which port it serves: the Ports sheet forwards it
 		if (const run::Target* t = find(id); t && files::is_remote(t->cwd)) {
 			for (const int port : net::ports_in_output(line)) app_.remote().ports().announce(port, "Run: " + t->name);
@@ -524,7 +524,7 @@ void RunCenter::append(const std::string& id, std::string_view chunk) {
 	log.partial.erase(0, start);
 	// a line that never ends (a progress bar): kept in parts
 	if (log.partial.size() > 64 * 1024) {
-		log.lines.push_back({ t, claude::strip_ansi(log.partial) });
+		log.lines.push_back({ t, session::strip_ansi(log.partial) });
 		log.bytes += log.partial.size();
 		log.partial.clear();
 	}
@@ -619,7 +619,7 @@ void RunCenter::logs(const run::Target& t, int tail, int since_seconds, const st
 		run_async([alive, argv, cwd, pick, done = std::move(done)] {
 			const ProcessResult r = Process::run(argv, cwd);
 			std::vector<std::string> lines;
-			const std::string text = claude::strip_ansi(r.out + r.err);
+			const std::string text = session::strip_ansi(r.out + r.err);
 			size_t start = 0;
 			while (start < text.size()) {
 				size_t end = text.find('\n', start);

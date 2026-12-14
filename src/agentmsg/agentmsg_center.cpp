@@ -3,8 +3,8 @@
 #include "agentmsg/agentmsg_tools.hpp"
 #include "app/editor_app.hpp"
 #include "board/board.hpp"
-#include "claude/agent_view.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/agent_view.hpp"
+#include "session/sessions.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
 #include "core/toast.hpp"
@@ -123,7 +123,7 @@ public:
 	int dry_runs = 0;
 
 	std::string teammate_of(const std::string& session) const {
-		const claude::SessionRecord* r = app_.claude().find_record(session);
+		const session::SessionRecord* r = app_.sessions().find_record(session);
 		const std::string agent = r ? r->agent : std::string();
 		if (agent.empty()) return app_.team().maestro().id;
 		const team::Teammate* t = app_.team().find(agent);
@@ -132,17 +132,17 @@ public:
 
 	std::vector<Live> live_sessions(const std::string& teammate) override {
 		std::vector<Live> out;
-		for (claude::AgentView* v : app_.claude().open_views()) {
+		for (session::AgentView* v : app_.sessions().open_views()) {
 			const std::string key = v->key();
 			if (teammate_of(key) != teammate) continue;
-			claude::AgentSession& s = v->session();
+			session::AgentSession& s = v->session();
 			const auto st = s.state();
 			if (dry) {
-				out.push_back({ key, st != claude::AgentSession::State::Working });
+				out.push_back({ key, st != session::AgentSession::State::Working });
 				continue;
 			}
-			if (st == claude::AgentSession::State::Exited || !s.running()) continue;
-			bool idle = st == claude::AgentSession::State::Idle && !v->paused() && s.pending_approvals() == 0;
+			if (st == session::AgentSession::State::Exited || !s.running()) continue;
+			bool idle = st == session::AgentSession::State::Idle && !v->paused() && s.pending_approvals() == 0;
 			// a delegation still being judged (its report): not interrupted by a new turn
 			if (const flow::Delegation* d = app_.flows().orchestrator().delegation_of_session(key); d && !d->done) idle = false;
 			out.push_back({ key, idle });
@@ -151,7 +151,7 @@ public:
 	}
 
 	bool deliver(const std::string& session, const std::string& text) override {
-		claude::AgentView* v = app_.claude().session_view(session);
+		session::AgentView* v = app_.sessions().session_view(session);
 		if (!v) return false;
 		if (dry) {
 			v->session().conversation().add_user(text);
@@ -235,12 +235,12 @@ public:
 	}
 
 	std::optional<std::string> trigger_of(const std::string& session) override {
-		claude::AgentView* v = app_.claude().session_view(session);
+		session::AgentView* v = app_.sessions().session_view(session);
 		if (!v) return std::nullopt;
-		const claude::Conversation& conv = v->session().conversation();
+		const session::Conversation& conv = v->session().conversation();
 		for (size_t i = conv.size(); i-- > 0;) {
-			const claude::Block& b = conv.blocks()[i];
-			if (b.kind != claude::Block::Kind::User) continue;
+			const session::Block& b = conv.blocks()[i];
+			if (b.kind != session::Block::Kind::User) continue;
 			const std::string id = trigger_in(std::string_view(b.text).substr(0, 4000));
 			if (!id.empty()) return id;
 			return std::nullopt; // its last turn carries none: what the router delivered there last
@@ -305,7 +305,7 @@ void AgentMessages::init() {
 	changed();
 	app_.commands().add("agents.queues", "Bots: Show the Queues (each bot's waiting tasks)", "", [this] { open_queue({}); });
 	app_.commands().add("agents.queue_task", "Bots: Queue a Task for a Bot\xE2\x80\xA6", "", [this] { add_task(); });
-	app_.claude().on_activity([this] { schedule_pump(); });
+	app_.sessions().on_activity([this] { schedule_pump(); });
 	// what waits for an idle session, the sessions of starting tasks: looked at now and then
 	std::weak_ptr<bool> alive = alive_;
 	pump_timer_.start(2.0, true, [this, alive] {
@@ -359,12 +359,12 @@ void AgentMessages::changed() {
 bool AgentMessages::dispatch(const std::string& method, const Json& params, ipc::Server::Reply reply) {
 	if (!is_tool(method)) return false;
 	auto text = [](const std::string& t, bool error = false) { return Json::object({ { "result", Json::object({ { "text", t }, { "is_error", error } }) } }); };
-	const std::string session = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+	const std::string session = app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
 	const std::string me = session.empty() ? app_.team().maestro().id : host_->teammate_of(session);
-	std::string cwd = session.empty() ? std::string() : files::generic(app_.claude().session_folder(session));
+	std::string cwd = session.empty() ? std::string() : files::generic(app_.sessions().session_folder(session));
 	if (cwd.empty()) cwd = params["cwd"].as_string();
 	std::string mode = "default";
-	if (claude::AgentView* v = app_.claude().session_view(session)) mode = v->session().permission_mode();
+	if (session::AgentView* v = app_.sessions().session_view(session)) mode = v->session().permission_mode();
 	// a teammate by id, agent type ("odin:revi") or name, any case
 	auto resolve = [this](const std::string& who) -> std::string {
 		if (const team::Teammate* t = app_.team().find(who)) return t->id;
@@ -474,16 +474,16 @@ void AgentMessages::render_thread(const std::string& thread) {
 	const std::string title = std::format("\xE2\x9C\x89 {} \xE2\x86\x92 {}: {}", host_->name_of(first.from), host_->name_of(first.to), one_line(first.text, 60));
 	const std::string tool = "amsg-" + thread;
 	for (const std::string& s : sessions) {
-		claude::AgentView* v = app_.claude().session_view(s);
+		session::AgentView* v = app_.sessions().session_view(s);
 		if (!v) continue;
-		claude::Conversation& conv = v->session().conversation();
+		session::Conversation& conv = v->session().conversation();
 		bool found = false;
 		for (size_t i = 0; i < conv.size(); ++i) {
-			claude::Block& b = conv.block(i);
-			if (b.kind != claude::Block::Kind::Text || b.tool_id != "report-" + tool) continue;
+			session::Block& b = conv.block(i);
+			if (b.kind != session::Block::Kind::Text || b.tool_id != "report-" + tool) continue;
 			b.text = md;
 			b.agent_task = title;
-			b.state = msgs.back()->state == MsgState::Blocked || msgs.back()->state == MsgState::Failed ? claude::Block::State::Failed : claude::Block::State::Done;
+			b.state = msgs.back()->state == MsgState::Blocked || msgs.back()->state == MsgState::Failed ? session::Block::State::Failed : session::Block::State::Done;
 			++b.revision;
 			found = true;
 		}
@@ -697,9 +697,9 @@ void AgentMessages::act(const std::string& id, const std::string& action) {
 		return;
 	} else if (action == "open") {
 		if (item->session.empty()) return;
-		if (claude::AgentView* v = app_.claude().session_view(item->session)) {
+		if (session::AgentView* v = app_.sessions().session_view(item->session)) {
 			app_.board().close();
-			app_.claude().open_session(item->session);
+			app_.sessions().open_session(item->session);
 			v->show();
 		}
 		return;
@@ -864,7 +864,7 @@ void AgentMessages::test(const std::string& what) {
 		std::string error;
 		const std::string cwd = files::generic(app_.workspace().current_root());
 		std::string session;
-		if (claude::AgentView* v = app_.claude().focus_view()) session = v->key();
+		if (session::AgentView* v = app_.sessions().focus_view()) session = v->key();
 		const std::string me = session.empty() ? std::string("maestro") : host_->teammate_of(session);
 		const auto sent = router_->send(session, me, "revi", "Can you check that the CSV export quotes fields with commas and newlines? The writer is in src/export/csv.go.",
 			{ "src/export/csv.go" }, true, cwd, "default", error);

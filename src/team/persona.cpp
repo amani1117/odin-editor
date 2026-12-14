@@ -2,6 +2,7 @@
 
 #include "core/files.hpp"
 #include "core/json.hpp"
+#include "engine/engine_catalog.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -66,9 +67,10 @@ std::vector<fs::path> entries(const fs::path& dir) {
 }
 
 // `<dir>/<name>.md` and `<dir>/<name>/` (agent.md or agent.json inside): Antigravity's, Claude Code's
-void scan_markdown(std::vector<NativeAgent>& out, std::string_view engine, const fs::path& dir, const std::string& scope, bool folders) {
+void scan_markdown(std::vector<NativeAgent>& out, std::string_view engine, const fs::path& dir, const std::string& scope, bool folders, bool odin_files) {
 	for (const fs::path& p : entries(dir)) {
 		std::error_code ec;
+		if (odin_files && published_file(p.filename().string())) continue;
 		NativeAgent a;
 		a.engine = engine;
 		a.scope = scope;
@@ -104,7 +106,7 @@ void scan_markdown(std::vector<NativeAgent>& out, std::string_view engine, const
 void scan_kiro(std::vector<NativeAgent>& out, const fs::path& dir, const std::string& scope) {
 	for (const fs::path& p : entries(dir)) {
 		const std::string stem = p.stem().string();
-		if (stem.starts_with("odin-") || stem.starts_with("custom-editor-")) continue;
+		if (published_file(p.filename().string())) continue;
 		std::string text;
 		if (!files::read(p, text)) continue;
 		NativeAgent a;
@@ -129,30 +131,18 @@ void scan_kiro(std::vector<NativeAgent>& out, const fs::path& dir, const std::st
 
 } // namespace
 
-bool has_native_agents(std::string_view engine) { return engine == "claude" || engine == "agy" || engine == "opencode" || engine == "kiro"; }
+std::string published_name(std::string_view bot_id) { return "odin-" + std::string(bot_id); }
 
-std::vector<NativeAgent> native_agents(std::string_view engine, const fs::path& home, const std::vector<fs::path>& roots) {
+bool published_file(std::string_view file_name) { return file_name.starts_with("odin-") || file_name.starts_with("custom-editor-"); }
+
+std::vector<NativeAgent> scan_agents(std::string_view engine, const std::vector<AgentDir>& dirs) {
 	std::vector<NativeAgent> out;
-	if (engine == "agy") {
-		// Antigravity: a workspace's .agents/agents (or .agent, _agents, _agent), the machine's ~/.gemini/config/agents
-		for (const fs::path& root : roots) {
-			for (const char* d : { ".agents", ".agent", "_agents", "_agent" }) scan_markdown(out, engine, root / d / "agents", "project", true);
-		}
-		scan_markdown(out, engine, home / ".gemini" / "config" / "agents", "global", true);
-		scan_markdown(out, engine, home / ".agents" / "agents", "global", true);
-	} else if (engine == "opencode") {
-		for (const fs::path& root : roots) {
-			for (const char* d : { "agent", "agents" }) scan_markdown(out, engine, root / ".opencode" / d, "project", false);
-		}
-		for (const char* d : { "agent", "agents" }) scan_markdown(out, engine, home / ".config" / "opencode" / d, "global", false);
-	} else if (engine == "kiro") {
-		for (const fs::path& root : roots) scan_kiro(out, root / ".kiro" / "agents", "project");
-		scan_kiro(out, home / ".kiro" / "agents", "global");
-	} else if (engine == "claude") {
-		for (const fs::path& root : roots) scan_markdown(out, engine, root / ".claude" / "agents", "project", false);
-		scan_markdown(out, engine, home / ".claude" / "agents", "global", false);
+	for (const AgentDir& d : dirs) {
+		if (d.format == AgentFormat::Kiro) scan_kiro(out, d.dir, d.scope);
+		else scan_markdown(out, engine, d.dir, d.scope, d.format == AgentFormat::MarkdownOrFolder, d.odin_files);
 	}
-	// a project's agent wins over a global one of the same name
+	for (NativeAgent& a : out) a.engine = engine;
+	// a project's agent wins over a global one of the same name (the project's folders come first)
 	std::vector<NativeAgent> unique;
 	std::set<std::string> seen;
 	for (NativeAgent& a : out) {
@@ -206,11 +196,27 @@ std::string tools_in_words(const std::vector<std::string>& tools) {
 	return out;
 }
 
+std::string agent_file_engine(const Teammate& t) {
+	// the engine whose folders it was found in
+	if (!t.origin.empty()) {
+		const std::vector<engine::EngineProfile> all = engine::builtin_profiles();
+		const engine::EngineProfile* p = engine::find_profile(all, t.origin);
+		return p ? engine::short_name(*p) : t.origin;
+	}
+	// a plugin's agents are Claude Code's; an agent file under a .kiro folder (or Kiro's JSON) is Kiro's
+	if (t.scope == Scope::Plugin) return "Claude";
+	if (t.file.extension() == ".json") return "Kiro";
+	for (const fs::path& part : t.file) {
+		if (part == ".kiro") return "Kiro";
+	}
+	return "Claude";
+}
+
 std::string definition_source(const Teammate& t) {
 	if (editor_own(t)) return t.name.empty() ? std::string("this bot's definition") : "Odin's " + t.name;
 	const std::string file = t.file.empty() ? t.id + ".md" : t.file.filename().string();
-	if (t.scope == Scope::Plugin) return std::format("Claude {} ({} plugin)", file, t.plugin);
-	return "Claude " + file;
+	if (t.scope == Scope::Plugin) return std::format("{} {} ({} plugin)", agent_file_engine(t), file, t.plugin);
+	return agent_file_engine(t) + " " + file;
 }
 
 std::string carried_definition(const Teammate& t, std::string_view prompt) {
@@ -275,10 +281,27 @@ PersonaPlan plan_persona(const Teammate& t, std::string_view engine, const std::
 		plan.label = std::format("itself on Claude Code (--agent {})", t.id);
 		return plan;
 	}
-	// Maestro is the face of every session: on another engine it carries nothing unless asked to
+	// Maestro is the face of every session: on another engine its prompt (`prompt`: the one generated for
+	// that engine, its roster included) goes as the first turn's instructions; Kiro's published agent when there is one
+	auto published_agent = [&] {
+		plan.kind = PersonaPlan::Kind::Native;
+		plan.native = published_name(t.id);
+		plan.label = std::format("persona: {}/{} (published by Odin)", engine, plan.native);
+	};
 	if (t.orchestrator && s.kind == PersonaKind::Auto) {
-		plan.kind = PersonaPlan::Kind::Own;
-		plan.label = std::format("{}'s own agent (Maestro's rules are not carried)", engine);
+		if (published) {
+			published_agent();
+			return plan;
+		}
+		const std::string body = trim(prompt.empty() ? std::string_view(t.instructions) : prompt);
+		if (body.empty()) {
+			plan.kind = PersonaPlan::Kind::Own;
+			plan.label = std::format("{}'s own agent", engine);
+			return plan;
+		}
+		plan.kind = PersonaPlan::Kind::Carried;
+		plan.carried = "<instructions>\n" + body + "\n</instructions>\n";
+		plan.label = "carried from " + definition_source(t) + " (its rules as the first turn's instructions)";
 		return plan;
 	}
 	if (s.kind == PersonaKind::Carry) {
@@ -295,19 +318,17 @@ PersonaPlan plan_persona(const Teammate& t, std::string_view engine, const std::
 		return plan;
 	}
 	// Auto: the engine's agent of the bot's name (its id, or its display name as an id), else carried
-	if (const NativeAgent* a = find(t.id); a && has_native_agents(engine)) {
+	if (const NativeAgent* a = find(t.id)) {
 		native(*a);
 		return plan;
 	}
-	if (const NativeAgent* a = find(make_id(t.name)); a && has_native_agents(engine)) {
+	if (const NativeAgent* a = find(make_id(t.name))) {
 		native(*a);
 		return plan;
 	}
-	// Kiro: the agent Odin published for the bot (its prompt in it)
-	if (engine == "kiro" && published) {
-		plan.kind = PersonaPlan::Kind::Native;
-		plan.native = "odin-" + t.id;
-		plan.label = "persona: kiro/odin-" + t.id + " (published by Odin)";
+	// the agent Odin published for the bot into the engine (its prompt in it)
+	if (published) {
+		published_agent();
 		return plan;
 	}
 	carry();

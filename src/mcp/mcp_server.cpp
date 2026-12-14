@@ -60,7 +60,7 @@ Server::Server(EditorLink& editor, std::string session_key, std::string cwd)
 Json Server::tools() {
 	Json list = Json::array();
 	list.push(tool("editor_state", "Editor state",
-		"What the user has open in Odin right now: the workspace / Claude session, open tabs, the active file with "
+		"What the user has open in Odin right now: the workspace / AI session, open tabs, the active file with "
 		"cursor and selection, and the session's places (repositories / worktrees). Read it before acting on 'this file' or "
 		"'the selection'.",
 		schema({}, {}), true));
@@ -321,8 +321,8 @@ Json Server::tools() {
 	}
 	list.push(tool("open_view", "Open a view",
 		"Open one of the editor's views: pipelines, merge_requests, containers, run, board, background, inbox, routines, team, flows, hub, "
-		"connectors, skills, search, explorer, git, terminal, sessions, shortcuts, settings, or settings:<section> (editor, appearance, "
-		"keymap, shortcuts, files, git, ai, claude, panels, remote, privacy, account).",
+		"engines, connectors, skills, search, explorer, git, terminal, sessions, shortcuts, settings, or settings:<section> (editor, appearance, "
+		"keymap, shortcuts, files, git, ai, sessions, panels, remote, privacy, account).",
 		schema({ { "name", prop("string", "The view (\"pipelines\", \"settings:ai\")") } }, { "name" }), true));
 	list.push(tool("open_workspace", "Open a workspace",
 		"Open a folder or workspace in the editor (it replaces the one open; unsaved files are asked about): a known workspace by its "
@@ -335,7 +335,7 @@ Json Server::tools() {
 	list.push(tool("team_list", "Team",
 		"The bots (Odin's team: Maestro, its specialists, the user's / project's / plugins' bots): id, name, role, source "
 		"(odin, built-in, user, project, plugin), enabled, engine and model as set (\"\" = the session's / the engine's default) and "
-		"effective, tools.",
+		"effective, tools, skills (the ones it relies on) and skill_warnings (a skill its engine lacks).",
 		schema({}, {}), true));
 	list.push(tool("engines_list", "Engines",
 		"The AI engines Odin can run (claude, codex, agy = Antigravity, opencode, kiro...): installed, logged in, and their models "
@@ -345,8 +345,10 @@ Json Server::tools() {
 	{
 		Json tools_list = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) },
 			{ "description", "Its tools (Read, Grep, Glob, Edit, Write, Bash, WebFetch, WebSearch, Agent); [\"all\"] every tool" } });
+		Json skills_list = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) },
+			{ "description", "The skills it relies on (names of its engine's skills: engine_setup_get lists them); [] none" } });
 		list.push(tool("teammate_set", "Change a bot",
-			"Change a bot: where it runs (engine, model), on / off in Maestro's roster, its role, description or tools. id may be its "
+			"Change a bot: where it runs (engine, model), on / off in Maestro's roster, its role, description, tools or skills. id may be its "
 			"name (\"Revi\"); engine a name (\"agy\", \"antigravity\", \"codex\"; \"default\" = the session's); model as said (\"gemini low\", "
 			"\"Opus 5.5\"; \"default\"): the closest of the engine's models, or the candidates when several fit. The user approves the diff "
 			"first (the call waits); Odin's bots are saved in their file, the user's own bots get an Odin override (their file is "
@@ -354,17 +356,17 @@ Json Server::tools() {
 			schema({ { "id", prop("string", "The bot (id or name)") }, { "engine", prop("string", "The engine its sessions run on") },
 					   { "model", prop("string", "The model") }, { "enabled", prop("boolean", "In Maestro's roster") },
 					   { "role", prop("string", "A few words") }, { "description", prop("string", "What it does and when to use it") },
-					   { "tools", tools_list }, { "write_file", prop("boolean", "A user / project bot: rewrite its own agent file too (ask the user first)") } },
+					   { "tools", tools_list }, { "skills", skills_list }, { "write_file", prop("boolean", "A user / project bot: rewrite its own agent file too (ask the user first)") } },
 				{ "id" }),
 			false));
 		list.push(tool("teammate_create", "Create a bot",
 			"Add a bot to Odin's team (saved in Odin's teammates folder): name, role, description (what it does and when to use it: "
-			"Claude reads it), its instructions (optional: a short default), engine and model, tools (default Read, Grep, Glob), a mascot "
+			"agents read it), its instructions (optional: a short default), engine and model, tools (default Read, Grep, Glob), skills, a mascot "
 			"and color (optional). The form's checks apply; the user approves first.",
 			schema({ { "name", prop("string", "\"Testa Codex\"") }, { "role", prop("string", "\"testes\"") },
 					   { "description", prop("string", "What it does and when to use it (40+ characters)") },
 					   { "instructions", prop("string", "Its system prompt (optional)") }, { "engine", prop("string", "The engine") },
-					   { "model", prop("string", "The model") }, { "tools", tools_list }, { "mascot", prop("string", "A mascot id or animal (optional)") },
+					   { "model", prop("string", "The model") }, { "tools", tools_list }, { "skills", skills_list }, { "mascot", prop("string", "A mascot id or animal (optional)") },
 					   { "color", prop("string", "#rrggbb (optional)") }, { "emoji", prop("string", "How it signs (optional)") } },
 				{ "name", "role", "description" }),
 			false));
@@ -394,6 +396,34 @@ Json Server::tools() {
 				{}),
 			false));
 	}
+	// each engine's own setup (engine/engine_setup): read, and MCP servers added / removed through the engine's CLI
+	list.push(tool("engine_setup_get", "Engine setup",
+		"One engine's own setup as Odin sees it: installed / logged in, its models, its MCP servers (name, transport, command or URL, "
+		"scope, on / off, status), its own agents and skills, what Odin installs into it (the Claude plugin, Odin's MCP server) and "
+		"the permission mode its new sessions start in. A section the engine does not have says supported: false. engine: claude, "
+		"codex, agy (Antigravity), kiro, opencode.",
+		schema({ { "engine", prop("string", "The engine (\"codex\", \"agy\", \"claude\")") } }, { "engine" }), true));
+	{
+		Json args = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) }, { "description", "The command's arguments" } });
+		Json env = Json::object({ { "type", "object" }, { "description", "Environment variables of a stdio server {\"KEY\": \"value\"}" } });
+		list.push(tool("engine_mcp_add", "Add an MCP server to an engine",
+			"Add an MCP server to an engine's own configuration through its CLI (claude mcp add, codex mcp add, agy mcp add, kiro-cli "
+			"mcp add); engines without such a CLI (OpenCode, the Gemini CLI) say so. A stdio server: command + args (+ env); an http "
+			"server: command is its URL. scope: the engine's (claude: user, project, local; kiro: global, workspace; codex, agy: "
+			"global). The user approves first (the call waits); Undo removes it again.",
+			schema({ { "engine", prop("string", "The engine") }, { "name", prop("string", "The server's name (letters, digits, - _ .)") },
+					   { "command", prop("string", "The program that starts it, or its URL") }, { "args", std::move(args) }, { "env", std::move(env) },
+					   { "scope", prop("string", "Where it goes (the engine's first scope when left out)") } },
+				{ "engine", "name", "command" }),
+			false));
+	}
+	list.push(tool("engine_mcp_remove", "Remove an MCP server from an engine",
+		"Remove an MCP server from an engine's own configuration through its CLI (engine_setup_get lists them; a plugin's server is "
+		"not removed on its own). The user approves first (the call waits).",
+		schema({ { "engine", prop("string", "The engine") }, { "name", prop("string", "The server's name") },
+				   { "scope", prop("string", "Its scope, when two scopes have one of that name") } },
+			{ "engine", "name" }),
+		false));
 	agentmsg::add_tools(list); // agent-to-agent messages and queues (src/agentmsg)
 	return Json::object({ { "tools", std::move(list) } });
 }
@@ -423,7 +453,7 @@ Json Server::wait_for(const std::string& method, const std::string& id, int time
 }
 
 Json Server::call_tool(const std::string& name, const Json& arguments, const Json& progress_token) {
-	static const std::array<const char*, 47> known = { "team_list", "engines_list", "workflow_get", "teammate_set", "teammate_create", "workflow_set", "search_scope_get", "search_scope_set", "editor_commands", "run_editor_command", "open_git", "open_view", "open_workspace", "delegate", "delegation_status", "delegation_result", "delegation_cancel", "run_flow", "request_approval", "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
+	static const std::array<const char*, 50> known = { "engine_setup_get", "engine_mcp_add", "engine_mcp_remove", "team_list", "engines_list", "workflow_get", "teammate_set", "teammate_create", "workflow_set", "search_scope_get", "search_scope_set", "editor_commands", "run_editor_command", "open_git", "open_view", "open_workspace", "delegate", "delegation_status", "delegation_result", "delegation_cancel", "run_flow", "request_approval", "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
 		"ask_user", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads", "run_start",
 		"run_stop", "run_restart", "remember", "save_clip", "browser_open", "browser_reload", "browser_screenshot", "browser_console",
 		"browser_network_errors", "browser_dom_query", "browser_click", "browser_type" };

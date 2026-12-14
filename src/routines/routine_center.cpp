@@ -3,7 +3,7 @@
 #include "app/editor_app.hpp"
 #include "ci/ci_center.hpp"
 #include "ci/ci_model.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/sessions.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
 #include "core/ipc.hpp"
@@ -77,7 +77,8 @@ std::string trimmed(std::string s) {
 
 fs::path user_file() { return files::config_dir() / "routines.toml"; }
 fs::path state_file() { return files::config_dir() / "routines-state.json"; }
-fs::path project_file(const fs::path& root) { return root / ".claude" / "editor-routines.toml"; }
+// <root>/.odin/routines.toml, else the older <root>/.claude/editor-routines.toml while only it exists
+fs::path project_file(const fs::path& root) { return routines::project_file(root); }
 
 std::string input_text(Rid input) {
 	const char* t = input != R_INVALID_ID ? Rtext_input_get_text(input) : nullptr;
@@ -553,7 +554,7 @@ void RoutineCenter::start(Pending p) {
 	const Routine* r = find(p.key);
 	if (!r) return;
 	std::string note;
-	ClaudeSessions::Background how;
+	Sessions::Background how;
 	how.agent = agent_for(*r, note);
 	how.title = std::format("\xE2\x9A\x99 {} \xC2\xB7 {}", r->name, p.trigger);
 	how.draft = r->mode != "run";
@@ -565,7 +566,7 @@ void RoutineCenter::start(Pending p) {
 	const std::string key = p.key;
 	p.vars["\x01" "agent"] = how.agent; // who runs it (its face on the result)
 	std::weak_ptr<bool> alive = alive_;
-	const std::string session = app_.claude().start_background(fs::path(p.dir), prompt, how,
+	const std::string session = app_.sessions().start_background(fs::path(p.dir), prompt, how,
 		[this, alive, key, p](const std::string& session_key, const std::string& said, bool failed) {
 			const auto a = alive.lock();
 			if (!a || !*a) return;

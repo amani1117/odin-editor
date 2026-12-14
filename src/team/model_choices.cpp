@@ -12,13 +12,6 @@ bool same(std::string_view a, std::string_view b) {
 		std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) { return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y)); });
 }
 
-// Claude Code's model aliases before its handshake listed them (its list replaces these)
-struct Alias {
-	const char* value;
-	const char* label;
-};
-constexpr Alias kClaudeAliases[] = { { "fable", "Fable 5.2" }, { "opus", "Opus 5.5" }, { "sonnet", "Sonnet 5.5" }, { "haiku", "Haiku 5.5" } };
-
 // "Opus" + "claude-opus-5-5" -> "Opus 5.5" (a label without its version, as a logged-out CLI gives it)
 std::string with_version(const std::string& label, std::string_view resolved) {
 	if (label.empty() || std::any_of(label.begin(), label.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) return label;
@@ -42,8 +35,8 @@ std::string with_version(const std::string& label, std::string_view resolved) {
 
 } // namespace
 
-std::vector<ModelEntry> model_entries(std::string_view engine, const std::vector<EngineModel>& listed, const std::vector<std::string>& fallback) {
-	const bool claude = engine.empty() || engine == "claude";
+std::vector<ModelEntry> model_entries(std::string_view, const std::vector<EngineModel>& listed, const std::vector<std::string>& fallback,
+	const std::vector<std::pair<std::string, std::string>>& aliases) {
 	std::vector<ModelEntry> out = { { "", "Default (inherit)" } };
 	auto add = [&](const std::string& value, const std::string& label) {
 		// "default" is the engine's own default: the inherit entry already
@@ -52,11 +45,10 @@ std::vector<ModelEntry> model_entries(std::string_view engine, const std::vector
 		out.push_back({ value, label.empty() ? value : label });
 	};
 	for (const EngineModel& m : listed) add(m.value, with_version(m.label, m.resolved));
+	// nothing listed yet: the profile's aliases with their names, then its models
 	if (out.size() == 1) {
-		if (claude) {
-			for (const Alias& a : kClaudeAliases) add(a.value, a.label);
-		}
-		for (const std::string& m : fallback) add(m, claude ? std::string() : m);
+		for (const auto& [value, label] : aliases) add(value, label);
+		for (const std::string& m : fallback) add(m, m);
 	}
 	return out;
 }

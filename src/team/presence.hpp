@@ -1,9 +1,9 @@
 // Who of the team is active in a session now, and doing what: one row per teammate
 // (the main session's face, Maestro, and each background teammate), for the chat's
-// presence rows and the sidebar's TEAM. Pure code over claude::Activity (unit tested).
+// presence rows and the sidebar's TEAM. Pure code over session::Activity (unit tested).
 #pragma once
 
-#include "claude/activity.hpp"
+#include "session/activity.hpp"
 #include "team/teammate.hpp"
 
 #include <string>
@@ -22,13 +22,13 @@ struct Presence {
 
 // `main` is who the session speaks as (Maestro, also for plain Claude); a background
 // agent whose type is no teammate shows as Maestro's helper ("Maestro's agent: …").
-std::vector<Presence> presence(const claude::Activity& activity, const std::vector<Teammate>& team, const Teammate& main, double now);
+std::vector<Presence> presence(const session::Activity& activity, const std::vector<Teammate>& team, const Teammate& main, double now);
 
 // the ones that ended since `before` (finished / failed): for the hop or the shake
-std::vector<Presence> ended(const claude::Activity& activity, const std::vector<Teammate>& team, const Teammate& main,
+std::vector<Presence> ended(const session::Activity& activity, const std::vector<Teammate>& team, const Teammate& main,
 	const std::vector<std::string>& running_before);
 
 // ids of the side tasks running now
-std::vector<std::string> running_ids(const claude::Activity& activity);
+std::vector<std::string> running_ids(const session::Activity& activity);
 
 } // namespace ed::team

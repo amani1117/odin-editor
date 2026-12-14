@@ -28,10 +28,10 @@
 namespace ed {
 
 class ModalPanel;
-namespace claude {
+namespace session {
 class AgentSession;
 class ChatView;
-} // namespace claude
+} // namespace session
 
 class Assistant : public Module {
 public:
@@ -108,8 +108,8 @@ private:
 
 	std::unique_ptr<ModalPanel> modal_;
 	Rid root_ = R_INVALID_ID, composer_ = R_INVALID_ID, actions_box_ = R_INVALID_ID;
-	std::unique_ptr<claude::ChatView> chat_;
-	std::unique_ptr<claude::AgentSession> session_;
+	std::unique_ptr<session::ChatView> chat_;
+	std::unique_ptr<session::AgentSession> session_;
 	std::string key_;
 	std::string tool_check_;
 	int serial_ = 0;

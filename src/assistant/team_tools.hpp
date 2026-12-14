@@ -61,6 +61,10 @@ public:
 	// the profile the workflow form edits (read now when it never was); nullptr: none
 	virtual const team::WorkflowProfile* workflow() = 0;
 	virtual bool set_workflow(const team::WorkflowProfile& p, std::string& error) = 0;
+	// each engine's skills as the team keeps them (Team::engine_skills); an engine not in it: not known
+	virtual std::vector<team::EngineSkills> engine_skills() const { return {}; }
+	// whose configuration the team reads ("Claude Code", "Kiro": Team::config_engine_name); "" not known
+	virtual std::string config_engine_name() const { return {}; }
 };
 
 // ---- finding what the user named ----
@@ -97,9 +101,9 @@ struct Change {
 Json team_list(TeamStore& store);
 Json engines_list(TeamStore& store, const Json& args);
 Json workflow_get(TeamStore& store);
-// {id, engine?, model?, enabled?, role?, description?, tools?, write_file?}
+// {id, engine?, model?, enabled?, role?, description?, tools?, skills?, write_file?}
 Change teammate_set(TeamStore& store, const Json& args);
-// {name, role, description, instructions?, engine?, model?, tools?, mascot?, color?, emoji?}
+// {name, role, description, instructions?, engine?, model?, tools?, skills?, mascot?, color?, emoji?}
 Change teammate_create(TeamStore& store, const Json& args);
 // {ops: [{op, ...}]} (or one op inline), or a full {stages: [...]} plus status_vocab, summary...
 Change workflow_set(TeamStore& store, const Json& args);

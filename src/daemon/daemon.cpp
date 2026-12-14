@@ -2,11 +2,12 @@
 #include "core/log.hpp"
 #include "core/brand.hpp"
 
-#include "claude/agent_protocol.hpp"
-#include "claude/approval_rules.hpp"
-#include "claude/claude_model.hpp"
-#include "claude/usage_limit.hpp"
+#include "session/agent_protocol.hpp"
+#include "session/approval_rules.hpp"
+#include "session/session_model.hpp"
+#include "session/usage_limit.hpp"
 #include "core/config.hpp"
+#include "core/crash.hpp"
 #include "core/assets.hpp"
 #include "core/environment.hpp"
 #include "core/files.hpp"
@@ -18,10 +19,18 @@
 #include "daemon/ci_fetch.hpp"
 #include "daemon/daemon_client.hpp"
 #include "daemon/daemon_model.hpp"
+#include "engine/engine.hpp"
+#include "engine/engine_catalog.hpp"
+#include "engine/engine_quick.hpp"
+#ifndef EDITOR_HEADLESS
+#include "engine/engine_setup.hpp"
+#endif
 #include "inbox/inbox_model.hpp"
 #include "routines/routine_model.hpp"
 #ifndef EDITOR_HEADLESS
+#include "session/attachments.hpp"
 #include "team/mascot_png.hpp"
+#include "team/persona.hpp"
 #endif
 #include "team/teammate.hpp"
 
@@ -137,12 +146,8 @@ void log(const std::string& text) {
 	fs::create_directories(file.parent_path(), ec);
 	if (fs::exists(file, ec) && fs::file_size(file, ec) > (1u << 20)) fs::rename(file, file.string() + ".old", ec);
 	const std::tm t = local(now_seconds());
-	if (FILE* f = std::fopen(file.string().c_str(), "ab")) {
-		const std::string line = std::format("{:04}-{:02}-{:02} {:02}:{:02}:{:02} {}\n", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min,
-			t.tm_sec, text);
-		std::fwrite(line.data(), 1, line.size(), f);
-		std::fclose(f);
-	}
+	files::append(file, std::format("{:04}-{:02}-{:02} {:02}:{:02}:{:02} {}\n", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min,
+		t.tm_sec, text));
 }
 
 // ---------------------------------------------------------------------------
@@ -363,7 +368,7 @@ Face face_of(const std::string& id) {
 		return f;
 	}
 	f.id = id;
-	f.name = id.empty() ? std::string("Claude") : id;
+	f.name = id.empty() ? std::string("Agent") : id;
 	return f;
 }
 
@@ -397,8 +402,8 @@ private:
 	struct Pending {
 		std::string key, trigger, dir, dedupe;
 		std::map<std::string, std::string> vars;
-		// a run a usage limit stopped, going on: its Claude session resumed, told this
-		std::string resume_id, resume_text;
+		// a run a usage limit stopped, going on: its session resumed on its engine, told this
+		std::string resume_id, resume_text, engine;
 		int limit_attempt = 0;
 	};
 	struct State {
@@ -407,16 +412,23 @@ private:
 		std::string session;
 	};
 	struct Run {
-		std::string id;          // "d<time>-<n>": also ODIN_SESSION of its Claude
+		std::string id;          // "d<time>-<n>": also ODIN_SESSION of its session
+		std::string engine = "claude"; // the engine that runs it
+		std::string engine_name;       // "Codex": in its messages
+		bool one_shot = false;   // odin-server, not Claude Code: the engine's one-shot mode (no session, no cards)
 		Pending p;
 		std::string routine_name, agent, note;
 		bool draft = true;
-		std::unique_ptr<Process> process;
-		std::string buffer, claude_id, said, tail;
+		std::unique_ptr<Process> process; // odin-server: Claude Code's own process (claude -p)
+#ifndef EDITOR_HEADLESS
+		std::unique_ptr<engine::EngineSession> session; // the engine's session (engine/), its events on the loop
+#endif
+		RunReader reader; // its session id, its answer, its result
+		std::string said, tail;
 		bool failed = false, finished = false;
 		uint64_t timeout = 0;
-		claude::LimitWatch limits;               // a usage limit that ended it (claude/usage_limit)
-		std::optional<claude::UsageLimit> limit;
+		session::LimitWatch limits;               // a usage limit that ended it (session/usage_limit)
+		std::optional<session::UsageLimit> limit;
 		std::set<std::string> cards; // its permission cards still open
 	};
 	struct Card {
@@ -453,8 +465,20 @@ private:
 	void start(Pending p);
 	void pump();
 	void on_line(const std::string& run_id, const std::string& line);
+	// one conversation line of a run (stream-json: Claude Code's, an ACP engine's mapped onto it)
+	void read_line(Run& run, const Json& line);
+#ifndef EDITOR_HEADLESS
+	void on_events(const std::string& run_id, std::vector<engine::Event> events);
+#endif
+	// its process / session ended: finished, else failed (a usage limit seen: resumed later)
+	void exited(const std::string& run_id, int code);
 	void finish(const std::string& run_id);
 	void permission(Run& run, const Json& line);
+	// a permission prompt answered (by the rules, the user, the timeout)
+	void reply_permission(Run& run, const std::string& request_id, bool allow, const std::string& input_json, const std::string& why);
+	// its process / session stops (its exit then finishes the run)
+	static void stop_run(Run& run);
+	static bool live(const Run& run);
 	// a run a usage limit stopped: resumed (its session) after the reset; false when it is not
 	bool resume_after_limit(const Run& run);
 
@@ -523,7 +547,10 @@ int64_t Service::files_stamp() const {
 	};
 	add(routines_file());
 	add(projects_file());
-	for (const fs::path& root : project_roots()) add(root / ".claude" / "editor-routines.toml");
+	for (const fs::path& root : project_roots()) {
+		add(routines::project_file_new(root));
+		add(routines::project_file_legacy(root)); // the older place, read while the new one does not exist
+	}
 	return stamp;
 }
 
@@ -532,7 +559,7 @@ void Service::load() {
 	std::string text;
 	if (files::read(routines_file(), text)) routines_ = routines::parse(text, files::generic(routines_file()), false);
 	for (const fs::path& root : project_roots()) {
-		const fs::path f = root / ".claude" / "editor-routines.toml";
+		const fs::path f = routines::project_file(root);
 		std::string t;
 		if (!files::read(f, t)) continue;
 		for (Routine& r : routines::parse(t, files::generic(f), true)) routines_.push_back(std::move(r));
@@ -933,7 +960,7 @@ void Service::start_docker() {
 }
 
 // ---------------------------------------------------------------------------
-//  Runs: a headless Claude session per routine run
+//  Runs: per routine run, a headless Claude Code session, or another engine's one-shot mode
 // ---------------------------------------------------------------------------
 
 void Service::start(Pending p) {
@@ -950,69 +977,187 @@ void Service::start(Pending p) {
 	run->id = std::format("d{}-{}", now_seconds(), ++counter_);
 	run->routine_name = r->name;
 	run->draft = r->mode != "run";
-	// its teammate: one the editor hands its sessions, else Maestro, else plain Claude
+	// its bot: one the editor hands its sessions, else Maestro, else none (the engine as it is)
 	const std::set<std::string> agents = agent_names();
 	const std::string want = r->teammate.empty() ? std::string("maestro") : r->teammate;
 	if (agents.count(want)) run->agent = want;
 	else if (agents.count("maestro")) {
 		run->agent = "maestro";
 		run->note = std::format("bot {} is off: Maestro ran it", want);
-	} else if (!agents.empty() || want != "maestro") run->note = "no team file: Claude ran it";
+	} else if (!agents.empty() || want != "maestro") run->note = "no team file: it ran without its bot";
+	// its engine: its bot's own, else the default one (Settings › AI), through engine/ (engine_catalog's names)
+	Config config;
+	config.load_file(Config::user_file());
+	const std::vector<engine::EngineProfile> profiles = engine::resolve_profiles(config.engine_overrides());
+	const auto name_of = [&profiles](const std::string& e) {
+		const engine::EngineProfile* p = engine::find_profile(profiles, e);
+		return p ? engine::short_name(*p) : e;
+	};
+	std::string bot_engine, instructions;
+	std::optional<team::Teammate> bot;
+	for (const team::Teammate& t : load_team()) {
+		if (t.id != (run->agent.empty() ? want : run->agent)) continue;
+		bot_engine = t.engine;
+		instructions = t.instructions;
+		bot = t;
+		break;
+	}
 	std::string prompt = routines::expand(r->prompt, p.vars);
 	if (run->draft)
 		prompt += "\n\n(Routine in draft mode: do not edit files, do not commit, push or post anything. Your last message is the draft the user "
 				  "approves in the editor's inbox: write only what should be posted / applied, ready to use.)";
 	prompt += "\n\n(This runs in Odin's background service: nobody may be at the computer. For a decision only the user can make, use "
 			  "the request_approval tool and wait for it.)";
+#ifndef EDITOR_HEADLESS
+	// any engine's own session (engine/), headless, its events on this loop: tools, MCP, prompts as
+	// inbox cards. Its engine: its bot's, else the engine in use (Settings › AI); a run a usage limit
+	// stopped goes on in its session on the engine it ran on (resume_id)
+	engine::register_engines(profiles);
+	engine::Registry& registry = engine::Registry::get();
+	registry.set_default(config.ai_engine.empty() ? std::string("claude") : config.ai_engine);
+	const auto installed = [&registry](const std::string& e) {
+		engine::Engine& found = registry.engine(e);
+		return found.id() == e && found.available();
+	};
+	const bool resumed = !p.resume_id.empty();
+	const RoutineEngine how = routine_session_engine(resumed ? engine::record_engine(p.engine) : engine::choice_engine(bot_engine),
+		registry.default_id(), !resumed, installed, name_of);
+	run->engine = how.engine_id;
+	run->engine_name = name_of(how.engine_id);
+	if (!how.note.empty()) run->note = run->note.empty() ? how.note : run->note + "; " + how.note;
 	std::error_code ec;
 	if (!fs::is_directory(fs::path(p.dir), ec)) {
 		set_result(p.key, "failed to start: no folder " + p.dir);
 		return;
 	}
-	const std::string agents_path = agents.empty() ? std::string() : files::generic(agents_file());
-	const std::vector<std::string> argv = claude::agent_argv(p.resume_id, {}, "default", agents_path, run->agent);
-	std::vector<std::string> env;
-	brand::push_env(env, ipc::kEndpointName, endpoint_);
-	brand::push_env(env, ipc::kSessionName, run->id);
-	const std::string id = run->id;
-	run->process = Process::spawn(argv, fs::path(p.dir),
-		[this, id, buffer = std::make_shared<std::string>()](std::string_view chunk) {
-			buffer->append(chunk);
-			size_t nl;
-			while ((nl = buffer->find('\n')) != std::string::npos) {
-				std::string line = buffer->substr(0, nl);
-				buffer->erase(0, nl + 1);
-				if (line.empty()) continue;
-				loop_.post([this, id, line = std::move(line)] { on_line(id, line); });
-			}
-		},
-		[this, id](int code) {
-			loop_.post([this, id, code] {
-				const auto it = runs_.find(id);
-				if (it == runs_.end()) return;
-				if (!it->second->finished && !it->second->limit) it->second->limit = it->second->limits.exited();
-				if (!it->second->finished) {
-					it->second->failed = true;
-					if (it->second->said.empty())
-						it->second->said = std::format("Claude Code exited ({}) before it finished.{}", code,
-							it->second->tail.empty() ? std::string() : "\n\n```\n" + it->second->tail + "\n```");
-				}
-				finish(id);
-			});
-		},
-		env);
-	if (!run->process) {
-		set_result(p.key, "failed to start Claude Code (is `claude` installed?)");
+	if (!how.error.empty()) {
+		set_result(p.key, "failed to start: " + how.error);
 		pump();
 		return;
 	}
-	run->process->write(claude::user_message_line(p.resume_id.empty() ? prompt : p.resume_text));
+	const std::string id = run->id;
+	engine::StartParams params;
+	params.cwd = fs::path(p.dir);
+	params.resume_id = p.resume_id;
+	params.agent = run->agent;
+	brand::push_env(params.extra_env, ipc::kEndpointName, endpoint_);
+	brand::push_env(params.extra_env, ipc::kSessionName, run->id);
+	std::string first = resumed ? p.resume_text : prompt;
+	if (how.engine_id == "claude") {
+		params.permission_mode = "default"; // never bypass: its prompts are answered here
+		if (!agents.empty()) params.agents_file = files::generic(agents_file());
+	} else if (bot) {
+		// its bot there: one of the engine's own agents, else its definition before the first prompt (team/persona)
+		std::vector<team::NativeAgent> natives;
+		if (const engine::EngineProfile* prof = registry.engine(how.engine_id).profile_of(); prof && engine::runs_native_agents(*prof)) {
+			if (const auto setup = engine::setup_of(how.engine_id))
+				natives = team::scan_agents(how.engine_id, setup->agent_dirs(engine::default_context(project_roots(), {})));
+		}
+		const team::PersonaPlan plan = team::plan_persona(*bot, how.engine_id, natives, bot->instructions);
+		if (plan.kind == team::PersonaPlan::Kind::Native) params.native_agent = plan.native;
+		else if (plan.kind == team::PersonaPlan::Kind::Carried && !resumed) first = plan.carried + "\n" + first;
+	}
+	run->session = registry.engine(how.engine_id).new_session();
+	run->session->on_events = [this, id](std::vector<engine::Event> events) { on_events(id, std::move(events)); };
+	bool started = false;
+	crash::guarded("daemon: start a routine's session", [&] { started = run->session->start(params); });
+	if (!started) {
+		set_result(p.key, std::format("failed to start {} (is it installed?)", run->engine_name));
+		pump();
+		return;
+	}
+	run->session->send(first, {});
+#else
+	// a run a usage limit stopped goes on in its Claude session (resume_id): Claude Code's path
+	const RoutineCommand how = routine_command(p.resume_id.empty() ? routine_engine(bot_engine, config.ai_engine) : engine::record_engine(p.engine), prompt,
+		instructions, [](const std::string& program) { return Process::which(program); }, name_of);
+	run->engine = how.engine_id;
+	if (!how.note.empty()) run->note = run->note.empty() ? how.note : run->note + "; " + how.note;
+	std::error_code ec;
+	if (!fs::is_directory(fs::path(p.dir), ec)) {
+		set_result(p.key, "failed to start: no folder " + p.dir);
+		return;
+	}
+	if (!how.error.empty()) {
+		set_result(p.key, "failed to start: " + how.error);
+		pump();
+		return;
+	}
+	const std::string id = run->id;
+	const std::string engine_name = name_of(how.engine_id);
+	run->engine_name = engine_name;
+	if (!how.claude) {
+		// the engine's one-shot mode, on a worker: its answer is the result (no session to open)
+		run->one_shot = true;
+		std::thread([this, id, command = how.quick, dir = p.dir, engine_name] {
+			std::vector<std::string> argv = command.argv;
+			fs::path out_file;
+			if (command.output_file) {
+				std::error_code e;
+				out_file = fs::temp_directory_path(e) / std::format("odin-routine-{}.txt", id);
+				for (std::string& a : argv)
+					if (a == engine::kQuickOutFile) a = files::generic(out_file);
+			}
+			const ProcessResult r = Process::run(argv, fs::path(dir), command.input);
+			std::string answer = r.out;
+			if (!out_file.empty()) {
+				std::string text;
+				if (files::read(out_file, text)) answer = text;
+				std::error_code e;
+				fs::remove(out_file, e);
+			}
+			answer = engine::quick_clean_output(command.engine_id, answer);
+			const bool ok = r.started && r.exit_code == 0 && !answer.empty();
+			std::string said = answer;
+			if (!ok) {
+				std::string err = engine::quick_clean_output(command.engine_id, r.err.empty() ? r.out : r.err);
+				if (err.size() > 2000) err = err.substr(err.size() - 2000);
+				said = !r.started ? std::format("{} did not start ({} is not on the PATH?).", engine_name, argv.front())
+						: std::format("{} exited ({}) before it finished.{}", engine_name, r.exit_code, err.empty() ? std::string() : "\n\n```\n" + err + "\n```");
+			}
+			loop_.post([this, id, ok, said = std::move(said)] {
+				const auto it = runs_.find(id);
+				if (it == runs_.end()) return; // stopped meanwhile (the timeout)
+				it->second->finished = true;
+				it->second->failed = !ok;
+				it->second->said = said;
+				finish(id);
+			});
+		}).detach();
+	} else {
+		const std::string agents_path = agents.empty() ? std::string() : files::generic(agents_file());
+		const std::vector<std::string> argv = session::agent_argv(p.resume_id, {}, "default", agents_path, run->agent);
+		std::vector<std::string> env;
+		brand::push_env(env, ipc::kEndpointName, endpoint_);
+		brand::push_env(env, ipc::kSessionName, run->id);
+		run->process = Process::spawn(argv, fs::path(p.dir),
+			[this, id, buffer = std::make_shared<std::string>()](std::string_view chunk) {
+				buffer->append(chunk);
+				size_t nl;
+				while ((nl = buffer->find('\n')) != std::string::npos) {
+					std::string line = buffer->substr(0, nl);
+					buffer->erase(0, nl + 1);
+					if (line.empty()) continue;
+					loop_.post([this, id, line = std::move(line)] { on_line(id, line); });
+				}
+			},
+			[this, id](int code) { loop_.post([this, id, code] { exited(id, code); }); },
+			env);
+		if (!run->process) {
+			set_result(p.key, std::format("failed to start {} (is `claude` installed?)", engine_name));
+			pump();
+			return;
+		}
+		run->process->write(session::user_message_line(p.resume_id.empty() ? prompt : p.resume_text));
+	}
+#endif
 	run->timeout = loop_.after(kRunTimeout, [this, id] {
 		const auto it = runs_.find(id);
 		if (it == runs_.end()) return;
 		it->second->failed = true;
 		it->second->said = "Stopped: it worked longer than 90 minutes.";
-		if (it->second->process) it->second->process->terminate();
+		if (live(*it->second)) stop_run(*it->second);
+		else if (it->second->one_shot) finish(id); // its one-shot command cannot be stopped from here: its answer is dropped
 	});
 	const std::string key = p.key;
 	run->p = std::move(p);
@@ -1045,25 +1190,100 @@ void Service::on_line(const std::string& run_id, const std::string& line) {
 		if (run.tail.size() > 2000) run.tail = run.tail.substr(run.tail.size() - 2000);
 		return;
 	}
-	const std::string type = (*j)["type"].as_string();
-	if (auto l = run.limits.line(*j, now_seconds(), claude::system_zone_offset())) run.limit = std::move(l);
-	if (type == "system" && (*j)["subtype"].as_string() == "init") {
-		run.claude_id = (*j)["session_id"].as_string();
-	} else if (type == "control_request") {
+	if ((*j)["type"].as_string() == "control_request") {
 		if ((*j)["request"]["subtype"].as_string() == "can_use_tool") permission(run, *j);
-	} else if (type == "result") {
-		run.finished = true;
-		run.said = (*j)["result"].as_string();
-		run.failed = (*j)["is_error"].as_bool() || ((*j)["subtype"].is_string() && (*j)["subtype"].as_string() != "success");
-		if (run.claude_id.empty()) run.claude_id = (*j)["session_id"].as_string();
-		// one turn: done (its transcript stays; the editor resumes it)
-		if (run.process) run.process->terminate();
+		return;
 	}
+	read_line(run, *j);
+}
+
+void Service::read_line(Run& run, const Json& line) {
+	if (auto l = run.limits.line(line, now_seconds(), session::system_zone_offset())) run.limit = std::move(l);
+	run.reader.line(line);
+	if (line["type"].as_string() == "result" && run.reader.finished && !run.finished) {
+		run.finished = true;
+		run.said = run.reader.said;
+		run.failed = run.reader.failed;
+		// one turn: done (its transcript stays; the editor resumes it). Its exit finishes the run.
+		stop_run(run);
+	}
+}
+
+#ifndef EDITOR_HEADLESS
+void Service::on_events(const std::string& run_id, std::vector<engine::Event> events) {
+	for (const engine::Event& e : events) {
+		const auto it = runs_.find(run_id);
+		if (it == runs_.end()) return;
+		Run& run = *it->second;
+		switch (e.kind) {
+		case engine::Event::Kind::Line: read_line(run, e.json); break;
+		case engine::Event::Kind::ApprovalRequest: permission(run, e.json); break;
+		case engine::Event::Kind::Notice:
+			// an engine without stream-json says a usage limit as an error notice (ACP)
+			if (e.error) run.limits.notice(e.text, now_seconds(), session::system_zone_offset());
+			break;
+		case engine::Event::Kind::Exited: {
+			run.tail = e.text.size() > 2000 ? e.text.substr(e.text.size() - 2000) : e.text;
+			// not from inside the session's own callback: finishing the run destroys it
+			loop_.post([this, run_id, code = e.code] { exited(run_id, code); });
+			return;
+		}
+		default: break;
+		}
+	}
+}
+#endif
+
+void Service::exited(const std::string& run_id, int code) {
+	const auto it = runs_.find(run_id);
+	if (it == runs_.end()) return;
+	Run& run = *it->second;
+	if (!run.finished && !run.limit) run.limit = run.limits.exited();
+	if (!run.finished) {
+		run.failed = true;
+		if (run.said.empty())
+			run.said = std::format("{} exited ({}) before it finished.{}", run.engine_name, code, run.tail.empty() ? std::string() : "\n\n```\n" + run.tail + "\n```");
+	}
+	finish(run_id);
+}
+
+bool Service::live(const Run& run) {
+#ifndef EDITOR_HEADLESS
+	if (run.session) return true;
+#endif
+	return run.process != nullptr;
+}
+
+void Service::stop_run(Run& run) {
+#ifndef EDITOR_HEADLESS
+	if (run.session) {
+		run.session->stop();
+		return;
+	}
+#endif
+	if (run.process) run.process->terminate();
+}
+
+void Service::reply_permission(Run& run, const std::string& request_id, bool allow, const std::string& input_json, const std::string& why) {
+#ifndef EDITOR_HEADLESS
+	if (run.session) {
+		run.session->answer_permission(request_id, allow, false, input_json, "", allow ? std::string() : why);
+		return;
+	}
+#endif
+	if (run.process) run.process->write(session::permission_response_line(request_id, allow, input_json, "", false, allow ? std::string() : why));
 }
 
 void Service::permission(Run& run, const Json& line) {
 	const Json& request = line["request"];
 	const std::string request_id = line["request_id"].as_string();
+#ifndef EDITOR_HEADLESS
+	// an MCP server's form: nobody is there to fill it
+	if (request["subtype"].as_string() == "elicitation") {
+		if (run.session) run.session->answer_elicitation(request_id, false, request["requested_schema"].dump());
+		return;
+	}
+#endif
 	HeadlessAsk ask;
 	ask.tool = request["tool_name"].as_string();
 	ask.input = request["input"];
@@ -1071,14 +1291,10 @@ void Service::permission(Run& run, const Json& line) {
 	ask.teammate = run.agent;
 	ask.draft = run.draft;
 	std::string why;
-	const Verdict v = decide(claude::load_rules(files::config_dir() / "approval-rules.json"), ask, why);
+	const Verdict v = decide(session::load_rules(files::config_dir() / "approval-rules.json"), ask, why);
 	const std::string input_json = request["input"].dump();
-	if (v == Verdict::Allow) {
-		run.process->write(claude::permission_response_line(request_id, true, input_json, "", false, ""));
-		return;
-	}
-	if (v == Verdict::Deny) {
-		run.process->write(claude::permission_response_line(request_id, false, input_json, "", false, why));
+	if (v == Verdict::Allow || v == Verdict::Deny) {
+		reply_permission(run, request_id, v == Verdict::Allow, input_json, why);
 		return;
 	}
 	// nobody decided: the user, in the inbox
@@ -1086,7 +1302,7 @@ void Service::permission(Run& run, const Json& line) {
 	inbox::Item it;
 	it.id = std::format("dperm:{}:{}", run.id, request_id);
 	it.kind = "approval";
-	const std::string arg = claude::tool_argument(ask.tool, ask.input);
+	const std::string arg = session::tool_argument(ask.tool, ask.input);
 	it.title = one_line(std::format("{} wants to {} {}", run.routine_name, ask.tool == "Bash" ? "run" : "use", ask.tool == "Bash" ? arg : ask.tool + " " + arg), 140);
 	std::string body = std::format("The routine **{}** (in `{}`) asks to use **{}**:\n\n", run.routine_name, run.p.dir, ask.tool);
 	if (ask.tool == "Bash") body += "```sh\n" + ask.input["command"].as_string() + "\n```\n";
@@ -1105,7 +1321,8 @@ void Service::permission(Run& run, const Json& line) {
 	card.request_id = request_id;
 	card.input_json = input_json;
 	card.allow_label = "Allow once";
-	it.data = Json::object({ { "daemon", true }, { "actions", Json::array({ Json("Allow once") }) }, { "claude_id", run.claude_id }, { "cwd", run.p.dir } });
+	it.data = Json::object({ { "daemon", true }, { "actions", Json::array({ Json("Allow once") }) }, { "session_id", run.reader.session_id },
+		{ "engine", engine::stored_engine(run.engine) }, { "cwd", run.p.dir } });
 	const std::string card_id = open_card(std::move(it), std::move(card), kPermissionWait, f.png);
 	run.cards.insert(card_id);
 }
@@ -1145,15 +1362,17 @@ void Service::finish(const std::string& run_id) {
 	else if (p.trigger.starts_with("pipeline_")) about = std::format("pipeline #{}", v("pipeline.id"));
 	else if (p.trigger.starts_with("container_")) about = v("container.name");
 	item.title = run->failed ? std::format("{} failed", name) : about.empty() ? name : std::format("{} \xC2\xB7 {}", name, about);
-	item.body = run->said.empty() ? std::string("(it said nothing: open its session)") : run->said;
+	item.body = run->said.empty() ? std::string(run->one_shot ? "(it said nothing)" : "(it said nothing: open its session)") : run->said;
 	item.dir = p.dir;
 	const Face f = face_of(run->agent.empty() ? std::string("maestro") : run->agent);
 	item.who = f.name;
 	item.emoji = f.emoji;
 	item.mascot = f.mascot;
 	item.color = f.color;
-	Json data = Json::object({ { "claude_id", run->claude_id }, { "cwd", p.dir }, { "title", std::format("\xE2\x9A\x99 {} \xC2\xB7 {}", name, p.trigger) },
-		{ "background", true } });
+	// the session to open: its id and engine ("" Claude Code); `claude_id` too for Claude Code's, read by older editors
+	Json data = Json::object({ { "session_id", run->reader.session_id }, { "engine", engine::stored_engine(run->engine) }, { "cwd", p.dir },
+		{ "title", std::format("\xE2\x9A\x99 {} \xC2\xB7 {}", name, p.trigger) }, { "background", true } });
+	if (run->engine == "claude" && !run->reader.session_id.empty()) data.set("claude_id", run->reader.session_id);
 	if (draft && p.trigger == "mr_comment") {
 		data.set("type", "mr_reply");
 		data.set("dir", v("repo.dir").empty() ? p.dir : v("repo.dir"));
@@ -1170,22 +1389,23 @@ void Service::finish(const std::string& run_id) {
 
 bool Service::resume_after_limit(const Run& run) {
 	constexpr int kMaxAttempts = 8;
-	if (!run.limit || run.claude_id.empty() || run.p.limit_attempt >= kMaxAttempts) return false;
+	if (!run.limit || run.reader.session_id.empty() || run.p.limit_attempt >= kMaxAttempts) return false;
 	Config config;
 	config.load_file(Config::user_file());
 	if (!config.ai_auto_resume) return false;
-	const claude::UsageLimit& limit = *run.limit;
+	const session::UsageLimit& limit = *run.limit;
 	const int64_t now = now_seconds();
-	int64_t at = claude::resume_time(limit, now, run.p.limit_attempt, static_cast<uint32_t>(std::hash<std::string>{}(run.id)));
-	if (const auto quick = claude::resume_override()) at = now + *quick;
+	int64_t at = session::resume_time(limit, now, run.p.limit_attempt, static_cast<uint32_t>(std::hash<std::string>{}(run.id)));
+	if (const auto quick = session::resume_override()) at = now + *quick;
 	Pending next = run.p;
-	next.resume_id = run.claude_id;
+	next.resume_id = run.reader.session_id;
+	next.engine = engine::stored_engine(run.engine); // its session goes on on the engine it ran on
 	next.limit_attempt = run.p.limit_attempt + 1;
 	const Routine* r = find(run.p.key);
-	next.resume_text = claude::resume_message(config.ai_resume_message, {}, r ? routines::expand(r->prompt, run.p.vars) : run.routine_name);
+	next.resume_text = session::resume_message(config.ai_resume_message, {}, r ? routines::expand(r->prompt, run.p.vars) : run.routine_name);
 	const std::string key = run.p.key;
-	set_result(key, std::format("paused until {} ({})", claude::clock_label(at, now), claude::describe_kind(limit.kind)), run.id);
-	log(std::format("{}: {} hit; resumes at {}", run.routine_name, claude::describe_kind(limit.kind), claude::clock_label(at, now)));
+	set_result(key, std::format("paused until {} ({})", session::clock_label(at, now), session::describe_kind(limit.kind)), run.id);
+	log(std::format("{}: {} hit; resumes at {}", run.routine_name, session::describe_kind(limit.kind), session::clock_label(at, now)));
 	// the loop's timers are on the wall clock: a sleep through the reset resumes on waking
 	loop_.after(static_cast<double>(std::max<int64_t>(1, at - now)), [this, next = std::move(next)]() mutable {
 		if (running_.count(next.key)) {
@@ -1243,7 +1463,7 @@ void Service::remove_item(const std::string& id) {
 
 void Service::notify(const inbox::Item& item, const fs::path& png) {
 	const std::string exe = files::generic(files::executable_path());
-	const Notification n = notification(std::format("{} {}", item.emoji, item.who.empty() ? std::string("Claude") : item.who), item.title, png,
+	const Notification n = notification(std::format("{} {}", item.emoji, item.who.empty() ? std::string("Agent") : item.who), item.title, png,
 		{ exe, "--open-inbox", item.id }, std::string(brand::kUrlScheme) + "://inbox/" + url_encode(item.id), !Process::which("terminal-notifier").empty());
 	// tests: told in the log, not on the desktop
 	if (const char* quiet = brand::env("NO_NOTIFY"); quiet && *quiet) {
@@ -1274,12 +1494,12 @@ void Service::answer(const std::string& id, const std::string& choice, bool decl
 	const bool timed_out = declined && choice.empty();
 	if (!card.run.empty()) {
 		const auto r = runs_.find(card.run);
-		if (r != runs_.end() && r->second->process) {
+		if (r != runs_.end() && live(*r->second)) {
 			r->second->cards.erase(id);
 			const bool allow = !declined && choice == card.allow_label;
-			r->second->process->write(claude::permission_response_line(card.request_id, allow, card.input_json, "", false,
+			reply_permission(*r->second, card.request_id, allow, card.input_json,
 				timed_out ? "Nobody answered in time (the background service asked in the inbox). Go on without it, or stop and say why."
-						  : "The user denied this in the editor's inbox."));
+						  : "The user denied this in the editor's inbox.");
 		}
 	} else if (card.reply) {
 		const std::string text = timed_out ? std::string("The user did not choose in time. Do not go on with what needed the approval.")
@@ -1475,6 +1695,10 @@ int Service::main() {
 								  .dump());
 	log(std::format("started (pid file {}, endpoint {})", files::generic(info_file()), endpoint_));
 	g_loop = &loop_;
+#ifndef EDITOR_HEADLESS
+	// the engines' sessions (engine/) hand their events to this loop: no window here
+	engine::set_event_dispatcher([this](std::function<void()> task) { loop_.post(std::move(task)); });
+#endif
 	std::signal(SIGINT, on_terminate);
 	std::signal(SIGTERM, on_terminate);
 #ifndef _WIN32
@@ -1517,9 +1741,7 @@ int Service::main() {
 	});
 	g_loop = nullptr;
 	log("stopping");
-	for (auto& [id, run] : runs_) {
-		if (run->process) run->process->terminate();
-	}
+	for (auto& [id, run] : runs_) stop_run(*run);
 	// its cards: answered, and out of the inbox (nobody waits on them any more)
 	if (!cards_.empty()) {
 		inbox::Store store;
@@ -1540,6 +1762,10 @@ int Service::main() {
 	for (auto& [id, run] : runs_) {
 		if (!run->finished) set_result(run->p.key, "stopped (the background service stopped)");
 	}
+	runs_.clear(); // their sessions end here, before the loop they hand events to
+#ifndef EDITOR_HEADLESS
+	engine::set_event_dispatcher(nullptr);
+#endif
 	if (docker_) docker_->terminate();
 	save_state();
 	server_.stop();

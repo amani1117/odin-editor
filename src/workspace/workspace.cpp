@@ -2,7 +2,7 @@
 
 #include "app/editor_app.hpp"
 #include "app/session.hpp"
-#include "claude/session_workspace.hpp"
+#include "session/session_workspace.hpp"
 #include "core/crash.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
@@ -587,10 +587,10 @@ void Workspace::remove_folder(size_t index) {
 	}
 	if (folders.empty()) return; // the last folder of the workspace stays
 	// a session's place taken out: it is not added back by itself when the session touches it again
-	if (const std::string key = claude::session_key_of(file_); !key.empty()) {
-		std::vector<fs::path> removed = claude::load_removed(key);
+	if (const std::string key = session::session_key_of(file_); !key.empty()) {
+		std::vector<fs::path> removed = session::load_removed(key);
 		removed.push_back(roots_.list()[index].path);
-		claude::save_removed(key, removed);
+		session::save_removed(key, removed);
 	}
 	set_roots(WorkspaceRoots(folders, names), file_, false);
 	if (!file_.empty()) save_workspace_as(file_);
@@ -612,7 +612,7 @@ bool Workspace::save_workspace_as(const fs::path& file) {
 	const bool renamed = !files::same_path(file_, target);
 	file_ = target;
 	// a session's workspace is the editor's own bookkeeping: no message, not a recent file
-	if (!claude::is_session_workspace(target)) {
+	if (!session::is_session_workspace(target)) {
 		if (renamed) app_.status("Saved the workspace as {}", files::generic(target));
 		touch_recent(target);
 	}
@@ -629,8 +629,8 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 		searched_ = { true, false }; // the new workspace's come back with its tabs
 	}
 	// a project left for a session: "Back to Project" returns to it; a project opened: its own name
-	const bool session_now = claude::is_session_workspace(file);
-	if (project_change && !roots_.empty() && !claude::is_session_workspace(file_)) last_project_ = old_key;
+	const bool session_now = session::is_session_workspace(file);
+	if (project_change && !roots_.empty() && !session::is_session_workspace(file_)) last_project_ = old_key;
 	if (!session_now) context_label_.clear();
 	if (project_change && !roots_.empty()) {
 		// the tabs of the workspace being left are kept for when it is opened again
@@ -721,7 +721,7 @@ void Workspace::init() {
 	auto& c = app_.commands();
 	c.add("workspace.recent", "Open Recent File (not open in a tab)", "", [this] { switch_to_recent(); });
 	c.add("workspace.reindex", "Reindex Workspace Files", "", [this] { reindex(); });
-	c.add("file.open_folder", "Open Folder (no Claude)...", "Mod+Shift+K", [this] { choose_folder(); });
+	c.add("file.open_folder", "Open Folder (no AI session)...", "Mod+Shift+K", [this] { choose_folder(); });
 	c.add("workspace.open_file", "Open Workspace File...", "", [this] {
 		ask_path(Ask::OpenFile, "Open a .ced-workspace file", [this](fs::path p) { open_workspace_file(p); });
 	});

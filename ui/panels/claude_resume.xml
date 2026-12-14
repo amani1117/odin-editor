@@ -1,23 +1,34 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  "Claude: Resume Session from Any Project" (src/claude/resume_picker.cpp), the
-  content of a modal: every Claude Code session on this machine, newest first.
-  Up / Down move, Enter resumes it as an agent tab, Mod+Enter in a terminal, Esc closes.
+  The session sheet (src/session/resume_picker.cpp), the content of a modal.
+  "New Workspace" (and the start screen): a new session on the default engine in a folder (the
+  recent repositories / worktrees, Browse…, Clone…) above "Resume a session", the past sessions of
+  every engine. "AI: Switch Session (any project)" (Mod+Shift+R): the sessions only (resume.newbox hidden).
+  One filter for both lists; Up / Down move (across both), Tab jumps between them, Enter starts /
+  resumes, Mod+Enter a Claude Code session in a terminal, Esc closes.
 -->
 <VBox Spacing="8" Slot.Padding="12,8,12,10">
-	<!-- the start screen: a workspace is a Claude session (pick one below, or a new one); a plain folder is secondary -->
+	<TextInput Name="resume.filter" Placeholder="Filter by folder, prompt, project, engine or id…"/>
+	<VBox Name="resume.newbox" Spacing="6">
+		<HBox Spacing="6">
+			<Label Name="resume.engine.title" Slot.VAlign="Center" Slot.Fill="1">New session in…</Label>
+			<Button Name="resume.engine.settings" Style="Flat" Tooltip="Settings › AI: the default engine every new session runs on (AI: Switch Engine…, Mod+Alt+E)">Change default…</Button>
+			<Button Name="resume.browse" Style="Flat" Tooltip="Start the session in any folder">Browse…</Button>
+			<Button Name="resume.clone" Style="Flat" Tooltip="Clone a repository (a git URL, or yours on GitHub / GitLab), then start the session in it">Clone…</Button>
+		</HBox>
+		<Label Name="resume.engine.status" Class="dim" FontSize="11" Wrap="true"> </Label>
+		<ListView Name="resume.folders" MinHeight="118" MaxHeight="118"/>
+	</VBox>
 	<HBox Spacing="6">
-		<Button Name="resume.new" Style="Primary" Tooltip="A new Claude session in a folder you pick: the workspace is built around it (what it touches, its places)">New Workspace… (Claude session)</Button>
-		<Button Name="resume.folder" Style="Flat" Tooltip="Open a folder or .ced-workspace without a Claude session (project mode)">Open Folder (no Claude)…</Button>
-		<Button Name="resume.clone" Style="Flat" Tooltip="A workspace straight from a git URL, or one of your GitHub / GitLab repositories">Clone Repository…</Button>
+		<Label Name="resume.title" Slot.VAlign="Center">Resume a session</Label>
+		<Label Name="resume.count" Class="muted" FontSize="11" Slot.VAlign="Center" Slot.Fill="1">Reading sessions…</Label>
+	</HBox>
+	<ListView Name="resume.list" Slot.Fill="1" MinHeight="160"/>
+	<Label Name="resume.path" Class="dim" FontSize="11" Wrap="true">—</Label>
+	<HBox Spacing="6">
+		<Button Name="resume.folder" Style="Flat" Tooltip="Open a folder or .ced-workspace without an AI session (project mode)">Open Folder (no AI session)…</Button>
 		<Button Name="resume.project" Style="Flat" Tooltip="The last project opened">Back to Project</Button>
 		<Spacer Slot.Fill="1"/>
-	</HBox>
-	<TextInput Name="resume.filter" Placeholder="Filter by prompt, project or id..."/>
-	<ListView Name="resume.list" Slot.Fill="1" MinHeight="180"/>
-	<Label Name="resume.path" Class="dim" FontSize="11" Wrap="true">—</Label>
-	<HBox Spacing="8">
-		<Label Name="resume.count" Class="muted" FontSize="11" Slot.VAlign="Center" Slot.Fill="1">Reading sessions...</Label>
-		<Label Class="dim" FontSize="11" Slot.VAlign="Center">↑↓ move · Enter open (its own context) · Mod+Enter in terminal · Esc close</Label>
+		<Label Name="resume.hint" Class="dim" FontSize="11" Slot.VAlign="Center">↑↓ move · Tab next list · Enter open · Esc close</Label>
 	</HBox>
 </VBox>

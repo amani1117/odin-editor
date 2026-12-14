@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  A skill a session used (src/claude/skill_sheet.cpp), as a sheet: its name, where it comes from
+  A skill a session used (src/session/skill_sheet.cpp), as a sheet: its name, where it comes from
   (a badge and its folder), its description, its SKILL.md rendered, the files beside it (a click
   opens one), the tools it allows; Copy name, Open in Skills browser, Open SKILL.md.
 -->
@@ -35,8 +35,8 @@
 	</HBox>
 	<HBox Spacing="8">
 		<Label Name="skill.note" Class="dim" FontSize="12" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
-		<Button Name="skill.copy" Style="Flat" Tooltip="Copy the skill's name (as Claude Code calls it)">Copy name</Button>
-		<Button Name="skill.hub" Style="Flat" Tooltip="The skill in the Claude hub's Skills tab">Open in Skills browser</Button>
+		<Button Name="skill.copy" Style="Flat" Tooltip="Copy the skill's name (as the agent calls it)">Copy name</Button>
+		<Button Name="skill.hub" Style="Flat" Tooltip="The skill in the AI hub's Skills tab">Open in Skills browser</Button>
 		<Button Name="skill.open" Style="Primary" Tooltip="Edit the SKILL.md in a tab">Open SKILL.md</Button>
 	</HBox>
 </VBox>

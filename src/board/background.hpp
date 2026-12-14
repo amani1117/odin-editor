@@ -15,7 +15,7 @@
 // agent stays 10 minutes with ✓ / ✕ and its report, then the Agents Board has it; a background agent
 // that ends while its session is not in front says so (a toast with its face; a desktop
 // notification when the editor is not in front, unless ODIN_NO_NOTIFY). Its permission prompts are
-// told by the sessions (ClaudeSessions::attention).
+// told by the sessions (Sessions::attention).
 //
 // Event-driven: the sessions' activity, CI's cards, Run's states and the routines' runs say when
 // to look again (coalesced); the elapsed times and the followed output move once a second only

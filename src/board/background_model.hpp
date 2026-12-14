@@ -7,7 +7,7 @@
 // line of an output, the finished ones kept a while, and which ended since the last look.
 #pragma once
 
-#include "claude/activity.hpp"
+#include "session/activity.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -32,7 +32,7 @@ struct BgItem {
 	std::string group;       // a session's key, else "cloud", "builds", "ci", "run", "routines"
 	std::string group_title; // the session's title, "Pipelines", "Run", "Routines"
 	std::string project;     // its folder's name
-	std::string badge;       // a host ("SSH: box"), an engine other than Claude Code
+	std::string badge;       // a host ("SSH: box"), an engine other than the one in use
 	Kind kind = Kind::Shell;
 	State state = State::Running;
 	std::string name;        // the description / command / target / routine
@@ -47,7 +47,7 @@ struct BgItem {
 	std::string agent_type;  // an agent's subagent_type ("revi", "general-purpose")
 	std::string parent;      // a shell: the agent that started it (its tool_use_id / task id); "" the main agent
 	// an agent's trail: its steps, the files it changed, its latest message, its final report
-	std::vector<claude::TaskStep> steps;
+	std::vector<session::TaskStep> steps;
 	std::vector<std::string> files;
 	std::string message, report;
 };
@@ -60,7 +60,7 @@ bool retained(double ended, double now);
 // an agent (a card), else an "other job"
 bool is_agent(const BgItem& item);
 // a side task's state as the card says it: a pending permission of that agent, a stalled session
-BgItem::State task_state(claude::SideTask::State state, bool asking, bool stalled);
+BgItem::State task_state(session::SideTask::State state, bool asking, bool stalled);
 // the card's current-activity line: its step ("Editing src/x.go"), what it waits for, how it ended
 std::string current_line(const BgItem& item);
 
@@ -114,7 +114,7 @@ struct Face {
 // a session's rows: its agents (the side tasks of kind Agent, the main agent when it works out of
 // sight or for a routine, the pause), its background shells and other side tasks, its cloud sessions;
 // `face_of` names an agent from its subagent_type. `seen`: its background agents, for EndWatch.
-void session_items(const claude::Activity& activity, const SessionInfo& session, const std::function<Face(const std::string&)>& face_of,
+void session_items(const session::Activity& activity, const SessionInfo& session, const std::function<Face(const std::string&)>& face_of,
 	double now, std::vector<BgItem>& out, std::vector<EndWatchSeen>* seen = nullptr);
 
 // "⌨" a shell, "✦" an agent... (the row's icon)

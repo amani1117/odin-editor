@@ -20,6 +20,9 @@ std::vector<fs::directory_entry> list(const fs::path& folder);
 // only, blocking on the target's server); without it, or on the UI thread, read / write fail.
 bool read(const fs::path& path, std::string& out);
 bool write(const fs::path& path, std::string_view data);
+// adds `data` at the end of a local file (created when missing). fs::path all the way (never
+// path.string() into fopen: on Windows that is the ANSI code page and an accent breaks it).
+bool append(const fs::path& path, std::string_view data);
 // the names of a folder's entries ("name" or "name/" for a folder), a remote one too (as read)
 std::vector<std::string> names(const fs::path& folder);
 // a ssh:// / wsl:// path (docs/remote.md)

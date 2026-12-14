@@ -1,4 +1,5 @@
-// The Agents Board's history: every task of every transcript under Claude Code's projects folders,
+// The Agents Board's history: every task of every transcript under every engine's history folders
+// (Claude Code's projects folders, the ACP engines' transcripts the editor keeps: the same format),
 // kept in a small index (<config>/board/index.json) keyed by each transcript's size and write time,
 // so the board fills at once and only new or changed transcripts are read again. A transcript that
 // grows (a session that works) is read from where it was left: its extractor is kept in memory
@@ -52,6 +53,8 @@ public:
 
 	// the projects folders of Claude Code's home (<home>/projects/*)
 	static std::vector<fs::path> project_folders(const fs::path& claude_home);
+	// the project folders of an engine's history root (<root>/*: Engine::history().root())
+	static std::vector<fs::path> history_folders(const fs::path& root);
 
 	static constexpr size_t kKeepLive = 12; // extractors kept in memory (the most recent transcripts)
 

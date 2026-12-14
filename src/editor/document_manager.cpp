@@ -1,11 +1,12 @@
 #include "editor/document_manager.hpp"
 #include "workspace/file_kind_ui.hpp"
+#include "core/modal_panel.hpp"
 #include "core/crash.hpp"
 #include "core/signals.hpp"
-#include "claude/image_preview.hpp"
+#include "session/image_preview.hpp"
 
 #include "app/editor_app.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/sessions.hpp"
 #include "browser/browser.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
@@ -475,7 +476,7 @@ int DocumentManager::on_tabs_event(Rid tabs, const REvent* event, void* user_dat
 	const int index = Rtab_view_tab_at(tabs, event->local_x, event->local_y);
 	if (index < 0) return R_FALSE; // the page's own right click
 	auto* self = static_cast<DocumentManager*>(user_data);
-	return self->app_.claude().tab_menu(Rtab_view_get_tab(tabs, index), event->x, event->y) ? R_TRUE : R_FALSE;
+	return self->app_.sessions().tab_menu(Rtab_view_get_tab(tabs, index), event->x, event->y) ? R_TRUE : R_FALSE;
 }
 
 void DocumentManager::on_tab_changed(Rid tab_view, int, void* user_data) {
@@ -764,7 +765,11 @@ void DocumentManager::init() {
 	});
 	c.add("file.save_as", "Save As...", "Mod+Shift+S", [this] { save(current(), true); });
 	c.add("file.save_all", "Save All", "Mod+Alt+S", [this] { save_all(); });
-	c.add("file.close", "Close Tab", "Mod+W", [this] { close(current()); });
+	// Mod+W closes what is in front: a sheet / drawer / modal first, the tab when none is open
+	c.add("file.close", "Close Tab (or the sheet in front)", "Mod+W", [this] {
+		if (ModalPanel::close_front(app_.window())) return;
+		close(current());
+	});
 	c.add("file.reload", "Reload File From Disk", "", [this] {
 		Document* doc = current();
 		if (!doc || doc->untitled()) return;
@@ -1159,7 +1164,7 @@ void DocumentManager::open_context_menu(Document& doc, const REvent& event) {
 	add(m, "Copy", "edit.copy");
 	add(m, "Paste", "edit.paste");
 	Rmenu_add_separator(m);
-	add(m, "Send to Claude", "claude.send_file");
+	add(m, "Send to AI Session", "claude.send_file");
 	add(m, "Copy Path", "file.copy_path");
 	Rmenu_open(m, app_.window(), event.x, event.y);
 }
@@ -1177,7 +1182,7 @@ bool DocumentManager::open_image(const fs::path& path) {
 	std::weak_ptr<bool> alive = alive_;
 	const std::string type = media;
 	run_async([this, alive, path, type] {
-		auto image = std::make_shared<claude::BlockImage>();
+		auto image = std::make_shared<session::BlockImage>();
 		image->name = path.filename().string();
 		image->media_type = type;
 		if (!files::read(path, image->data)) return;
@@ -1188,7 +1193,7 @@ bool DocumentManager::open_image(const fs::path& path) {
 				const Rid find = app_.widget("findwidget");
 				const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
 				if (overlay == R_INVALID_ID) return;
-				image_preview_ = std::make_unique<claude::ImagePreview>(overlay, files::generic(app_.ui_dir()));
+				image_preview_ = std::make_unique<session::ImagePreview>(overlay, files::generic(app_.ui_dir()));
 			}
 			image_preview_->open(image);
 		});

@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -57,12 +58,18 @@ std::map<std::string, McpLive> mcp_live_of(const Json& init_line, int64_t now);
 // the server's name as tool names write it ("plugin:sentry:sentry" -> "plugin_sentry_sentry")
 std::string mcp_tool_prefix(std::string_view server);
 
-// The process-wide record of the last init lines (one per server: the newest wins). The
-// conversations note what they see (claude/agent_protocol), the Connectors view reads it.
+// The process-wide record of what the sessions said of their MCP servers, per engine (one per
+// server: the newest wins). The conversations note what they see (session/agent_protocol, a
+// session's McpStatus), the MCP Servers view reads it.
+// a Claude Code init line (stream-json): noted as engine "claude"'s
 void note_mcp_init(const Json& init_line);
-// what a session's engine reported (engine::McpServerState: mcp_status, the init line)
+// what a session of `engine` reported (engine::McpServerState: mcp_status, the init line); "" is "claude"
+void note_mcp_states(const std::string& engine, const std::vector<engine::McpServerState>& states);
+// the same without the engine: the engine in use (set_mcp_default_engine; "claude" when none is set)
 void note_mcp_states(const std::vector<engine::McpServerState>& states);
-std::map<std::string, McpLive> mcp_live();
+void set_mcp_default_engine(std::function<std::string()> source);
+// what `engine`'s sessions said ("" is "claude")
+std::map<std::string, McpLive> mcp_live(const std::string& engine = "claude");
 // tests: forget what was noted
 void clear_mcp_live();
 
@@ -132,6 +139,19 @@ std::string pack_to_json(const Pack& pack);
 std::optional<Pack> pack_from_json(std::string_view text, std::string& error);
 // a folder of agent files (a repository's .claude/agents) and skills (.claude/skills) -> a pack
 Pack pack_from_folder(const fs::path& agents_dir, const fs::path& skills_dir, std::string name);
+// Where a project keeps an engine's bots and skills (what that engine reads from a repository, shared
+// through git): the export "Into the project" writes there, the git import reads every one of them.
+struct ProjectLayout {
+	std::string engine;      // "claude", "codex", "opencode"
+	fs::path agents, skills; // relative to the project ("" the engine reads none there)
+	std::string hint;        // ".claude/agents, .claude/skills"
+};
+// Claude Code (.claude/agents, .claude/skills), Codex (.agents/skills), OpenCode (.opencode/skill)
+const std::vector<ProjectLayout>& project_layouts();
+const ProjectLayout* project_layout(std::string_view engine);
+// a repository's bots and skills in any engine's project format (.claude, .agents, .opencode, .kiro), merged
+// (the first folder wins a name); none there: its plain agents/ and skills/ folders
+Pack pack_from_repo(const fs::path& root, std::string name);
 // a skill folder -> its text files (SKILL.md first; at most 64 files, 512 KB each)
 PackSkill read_skill_folder(const fs::path& dir, std::string name);
 

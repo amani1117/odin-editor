@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 
 namespace ed::lsp {
 
@@ -161,6 +162,37 @@ std::string_view TextLines::line(int index) const {
 	size_t end = static_cast<size_t>(index) + 1 < starts_.size() ? starts_[static_cast<size_t>(index) + 1] - 1 : text_.size();
 	if (end > start && text_[end - 1] == '\r') --end;
 	return std::string_view(text_).substr(start, end - start);
+}
+
+LineColumn settle_on_word(const LineSource& lines, LineColumn pos, std::string_view word, int reach) {
+	if (word.empty()) return pos;
+	auto is_word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+	// the column of `word` as a whole word on line `n` (the one nearest `near`), -1 none
+	auto find = [&](int n, int near) {
+		const std::string_view text = lines.line(n);
+		int best = -1;
+		for (size_t at = text.find(word); at != std::string_view::npos; at = text.find(word, at + 1)) {
+			const bool left = at == 0 || !is_word(text[at - 1]);
+			const bool right = at + word.size() >= text.size() || !is_word(text[at + word.size()]);
+			if (!left || !right) continue;
+			const int col = static_cast<int>(at);
+			if (best < 0 || std::abs(col - near) < std::abs(best - near)) best = col;
+		}
+		return best;
+	};
+	{
+		const std::string_view text = lines.line(pos.line);
+		if (pos.column >= 0 && static_cast<size_t>(pos.column) + word.size() <= text.size() && text.substr(static_cast<size_t>(pos.column), word.size()) == word)
+			return pos;
+	}
+	for (int d = 0; d <= reach; ++d) {
+		for (const int n : { pos.line - d, pos.line + d }) {
+			if (n < 0 || n >= lines.line_count() || (d == 0 && n != pos.line)) continue;
+			if (const int col = find(n, pos.column); col >= 0) return { n, col };
+			if (d == 0) break;
+		}
+	}
+	return pos;
 }
 
 size_t TextLines::offset(LineColumn pos) const {

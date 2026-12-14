@@ -18,7 +18,7 @@ namespace ed {
 class EditorApp;
 class Git;
 class DiffPreview;
-namespace claude {
+namespace session {
 class ChangesTree;
 }
 
@@ -73,7 +73,7 @@ private:
 	Rid hoverbar_ = R_INVALID_ID;
 	std::vector<Row> hovered_; // the row under the pointer (its folder: every file in it)
 	bool hovered_file_ = false;
-	std::unique_ptr<claude::ChangesTree> files_;
+	std::unique_ptr<session::ChangesTree> files_;
 	std::unique_ptr<DiffPreview> preview_;
 	std::string previewed_; // section + path shown in the preview
 	int preview_generation_ = 0;

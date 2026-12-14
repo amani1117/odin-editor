@@ -6,7 +6,7 @@
 #include "board/board_model.hpp"
 #include "board/background_model.hpp"
 #include "core/files.hpp"
-#include "claude/activity.hpp"
+#include "session/activity.hpp"
 #include "core/json.hpp"
 
 #include <cstdio>
@@ -301,6 +301,14 @@ void test_extract() {
 	Filter project;
 	project.project = "sample-app";
 	CHECK(fix && matches(*fix, project));
+	// the engine filter: a task's engine is a record's ("" is Claude Code's, never the engine in use)
+	Filter by_claude;
+	by_claude.engine = "claude";
+	Filter by_codex;
+	by_codex.engine = "codex";
+	CHECK(fix && matches(*fix, by_claude) && matches(*fix, by_claude, "") && matches(*fix, by_claude, "claude"));
+	CHECK(fix && !matches(*fix, by_codex) && !matches(*fix, by_codex, "") && matches(*fix, by_codex, "codex"));
+	CHECK(fix && !matches(*fix, by_claude, "codex") && matches(*fix, Filter{}, "codex"));
 	const Stats stats = stats_of(all, 0, 0);
 	CHECK_EQ(stats.done, size_t{ 5 });
 	CHECK_EQ(stats.failed, size_t{ 3 });
@@ -332,6 +340,11 @@ void test_index() {
 	const int64_t later = 1796100000;
 	const auto folders = BoardIndex::project_folders(root / "claude");
 	CHECK_EQ(folders.size(), size_t{ 1 });
+	// any engine's history root lists the same way (an ACP engine's: <config>/acp-sessions/<id>)
+	CHECK(BoardIndex::history_folders(projects) == folders);
+	write_file(root / "acp" / "codex" / "-work-x" / "s.jsonl", "");
+	CHECK_EQ(BoardIndex::history_folders(root / "acp" / "codex").size(), size_t{ 1 });
+	CHECK(BoardIndex::history_folders(root / "missing").empty() && BoardIndex::history_folders({}).empty());
 	{
 		BoardIndex index(root / "config" / "board");
 		CHECK_EQ(index.update(folders, later), size_t{ 2 });
@@ -447,7 +460,7 @@ void test_background() {
 	CHECK(status_label(arrange(mixed)) == "\xE2\x9A\x99 1 job"); // no agent: only the jobs
 
 	// the activity: a background shell's output file, a cloud session the CLI reports
-	ed::claude::Activity act;
+	ed::session::Activity act;
 	act.apply(*Json::parse(R"({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"npm run dev","run_in_background":true}}]}})"));
 	act.apply(*Json::parse(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu1","content":"Command running in background with ID: b9. Output is being written to: /tmp/x/b9.output"}]}})"));
 	CHECK(act.tasks().size() == 1 && act.tasks()[0].output_file == "/tmp/x/b9.output" && act.tasks()[0].task_id == "b9");
@@ -461,7 +474,7 @@ void test_background() {
 double g_now = 1000.0;
 double fake_clock() { return g_now; }
 
-void feed(ed::claude::Activity& act, const char* line) {
+void feed(ed::session::Activity& act, const char* line) {
 	const auto json = Json::parse(line);
 	CHECK(json.has_value());
 	if (json) act.apply(*json);
@@ -475,7 +488,7 @@ const AgentCard* card(const Layout& l, const std::string& suffix) {
 }
 
 void test_agents() {
-	using ed::claude::Activity;
+	using ed::session::Activity;
 	Activity::set_clock(&fake_clock);
 	g_now = 1000.0;
 	Activity act;
@@ -502,8 +515,8 @@ void test_agents() {
 	feed(act, R"({"type":"assistant","message":{"id":"m5","content":[{"type":"tool_use","id":"toolu_r","name":"Read","input":{"file_path":"/work/sample-app/README.md"}}]}})");
 
 	// the trail: steps, files changed, latest message; the nested shell knows its agent
-	const ed::claude::SideTask* a = nullptr;
-	const ed::claude::SideTask* sh = nullptr;
+	const ed::session::SideTask* a = nullptr;
+	const ed::session::SideTask* sh = nullptr;
 	for (const auto& t : act.tasks()) {
 		if (t.tool_use_id == "toolu_a") a = &t;
 		if (t.tool_use_id == "toolu_sh") sh = &t;
@@ -590,7 +603,7 @@ void test_agents() {
 	CHECK(l.agents.size() == 2 && !card(l, ":toolu_c"));
 
 	// the state a card says
-	using TS = ed::claude::SideTask::State;
+	using TS = ed::session::SideTask::State;
 	CHECK(task_state(TS::Running, false, false) == BgItem::State::Running);
 	CHECK(task_state(TS::Running, true, true) == BgItem::State::Permission);
 	CHECK(task_state(TS::Running, false, true) == BgItem::State::Stalled);

@@ -56,11 +56,11 @@ public:
 			if (i.models.empty() && p) {
 				for (const auto& m : p->models) i.models.push_back({ m, m, "" });
 			}
-			// Claude Code's aliases (fable, opus, sonnet, haiku) always work, listed or not
-			if (id == "claude") {
-				for (const team::ModelEntry& m : team::model_entries("claude", {}, {})) {
-					const bool has = std::any_of(i.models.begin(), i.models.end(), [&](const EngineModelInfo& x) { return x.value == m.value; });
-					if (!m.value.empty() && !has) i.models.push_back({ m.value, m.label, "" });
+			// the profile's aliases (Claude Code's fable, opus, sonnet, haiku) always work, listed or not
+			if (p) {
+				for (const auto& [value, label] : p->model_aliases) {
+					const bool has = std::any_of(i.models.begin(), i.models.end(), [&](const EngineModelInfo& x) { return x.value == value; });
+					if (!has) i.models.push_back({ value, label, "" });
 				}
 			}
 			const FlowCenter::ModelsState st = flows.models_state(id);
@@ -86,6 +86,8 @@ public:
 	void reload() override { app_.team().reload(); }
 	const team::WorkflowProfile* workflow() override { return app_.team().read_workflow(); }
 	bool set_workflow(const team::WorkflowProfile& p, std::string& error) override { return app_.team().edit_workflow(team::profile_json(p), error); }
+	std::vector<team::EngineSkills> engine_skills() const override { return app_.team().engine_skills(); }
+	std::string config_engine_name() const override { return app_.team().config_engine_name(); }
 
 private:
 	EditorApp& app_;

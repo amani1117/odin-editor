@@ -32,11 +32,22 @@ struct NativeAgent {
 	fs::path file;
 };
 
-// the engines whose own agents a bot can run as (claude, agy, opencode, kiro)
-bool has_native_agents(std::string_view engine);
-// an engine's own agents (its files under `home` and the projects' roots), sorted by name; the
-// ones Odin publishes for Kiro (odin-*) left out
-std::vector<NativeAgent> native_agents(std::string_view engine, const fs::path& home, const std::vector<fs::path>& roots);
+// A folder an engine keeps its own agents in (engine::Setup::agent_dirs says which: the engine's
+// knowledge, not the team's): `<dir>/<name>.md` files, also `<dir>/<name>/agent.md|agent.json`
+// folders (Antigravity), or Kiro's `<name>.json|.md`.
+enum class AgentFormat { Markdown, MarkdownOrFolder, Kiro };
+struct AgentDir {
+	fs::path dir;
+	std::string scope; // "project", "global"
+	AgentFormat format = AgentFormat::Markdown;
+	bool odin_files = false; // Odin publishes its bots into it: its odin-* files are left out
+};
+// the agents of `dirs` (the first folder wins a name: a project's over a global one), sorted by name
+std::vector<NativeAgent> scan_agents(std::string_view engine, const std::vector<AgentDir>& dirs);
+// the name of the agent Odin publishes for a bot into an engine's own agents ("odin-revi")
+std::string published_name(std::string_view bot_id);
+// a file name of an agent Odin published ("odin-revi.md", "custom-editor-revi.json": before the rename)
+bool published_file(std::string_view file_name);
 
 enum class PersonaKind { Auto, Carry, Native };
 struct PersonaSetting {
@@ -56,12 +67,14 @@ struct PersonaPlan {
 	Kind kind = Kind::Own;
 	std::string native;  // Native: the engine's agent (Claude Code: --agent's value)
 	std::string carried; // Carried: the text that goes before the first prompt
-	std::string label;   // "persona: agy/revisor", "carried from Claude impl.md", "Claude Code agent revi"
+	std::string label;   // "persona: agy/revisor", "carried from Claude impl.md", "carried from Kiro ops.json"
 	std::string note;    // why (Auto fell back, the chosen agent is gone...): "" none
 };
 
 // `prompt`: the bot's full instructions (an Odin bot's with its tone and notes; an agent file's body).
-// `published`: Kiro has the agent Odin published for this bot (odin-<id>)
+// `published`: the engine has the agent Odin published for this bot (published_name: Kiro's, Antigravity's, OpenCode's).
+// `natives`: the engine's own agents ({} when it cannot run one: engine::runs_native_agents). Maestro (Auto) on another engine than Claude Code:
+// `prompt` (its prompt generated for that engine, roster included) carried as the first turn's <instructions>
 PersonaPlan plan_persona(const Teammate& t, std::string_view engine, const std::vector<NativeAgent>& natives, std::string_view prompt,
 	bool published = false);
 
@@ -69,7 +82,10 @@ PersonaPlan plan_persona(const Teammate& t, std::string_view engine, const std::
 std::string carried_definition(const Teammate& t, std::string_view prompt);
 // Claude Code's tool names as what a bot may do on any engine: "read files, search files" (empty: none)
 std::string tools_in_words(const std::vector<std::string>& tools);
-// where the definition comes from: "Claude impl.md" (an agent file), "Odin's Revi" (an Odin bot)
+// where the definition comes from: "Claude impl.md", "Kiro ops.json" (an agent file), "Odin's Revi" (an Odin bot)
 std::string definition_source(const Teammate& t);
+// the engine whose agent file it is, as definition_source names it: its discovery's (Teammate::origin: "Claude",
+// "Kiro", "Antigravity"), else as its file says (a .kiro folder, Kiro's JSON: "Kiro"; else "Claude")
+std::string agent_file_engine(const Teammate& t);
 
 } // namespace ed::team

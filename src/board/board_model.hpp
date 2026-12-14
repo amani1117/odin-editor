@@ -53,7 +53,7 @@ struct Commit {
 	bool pushed = false; // a git push that succeeded came after it in the same task
 };
 
-// a build or a test run (claude/builds' patterns)
+// a build or a test run (session/builds' patterns)
 struct Check {
 	enum class State : uint8_t { Running, Passed, Failed, Stopped };
 	std::string label; // "go test ./..."
@@ -192,7 +192,9 @@ struct Filter {
 	int outcome = -1;         // an Outcome, -1 any; 10: failed, stopped or limit
 	std::string text;         // in the title, summary, files, commits (case-insensitive)
 };
-bool matches(const Task& task, const Filter& filter, std::string_view engine = "claude");
+// `engine`: the task's engine, a record's (engine::record_engine: "" is Claude Code's, a transcript
+// read without one); never "the engine in use"
+bool matches(const Task& task, const Filter& filter, std::string_view engine = {});
 // the project a task's folder stands for (its last folder name)
 std::string project_of(const Task& task);
 

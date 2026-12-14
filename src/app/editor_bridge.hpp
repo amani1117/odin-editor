@@ -61,6 +61,9 @@ private:
 	// the team and the workflow (assistant/team_tools): team_list, engines_list, workflow_get read;
 	// teammate_set, teammate_create, workflow_set ask the user with the diff first, then apply (Undo after)
 	bool team_tool(const std::string& method, const Json& params, ipc::Server::Reply& reply);
+	// each engine's own setup (engine/engine_setup): engine_setup_get reads; engine_mcp_add /
+	// engine_mcp_remove ask the user first (a card, else the inbox), then run the engine's CLI
+	bool engine_tool(const std::string& method, const Json& params, ipc::Server::Reply& reply);
 	std::unique_ptr<assistant::TeamStore> team_store_;
 
 	// ask_user: one dialog at a time, the others wait their turn

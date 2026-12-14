@@ -1,4 +1,6 @@
 #include "app/status_bar.hpp"
+#include "engine/engine.hpp"
+#include "engine/engine_usage.hpp"
 
 #include "app/editor_app.hpp"
 #include "remote/remote_ui.hpp"
@@ -31,6 +33,9 @@ void StatusBar::init() {
 	lsp_ = app_.widget("status.lsp");
 	message_ = app_.widget("status.message");
 	claude_ = app_.widget("status.claude");
+	// a session reported its usage, or a file read found it: shown at once
+	engine::UsageStore::get().on_changed([this] { post_ui([this] { show_claude(); }); });
+	usage_timer_.start(60.0, true, [this] { show_claude(); });
 	language_ = app_.widget("status.language");
 	indent_ = app_.widget("status.indent");
 	// ☕ while the computer is kept awake for a working session (core/power)
@@ -51,7 +56,25 @@ void StatusBar::set_lsp(const std::string& text, bool ok) {
 
 void StatusBar::set_claude(const std::string& text) {
 	claude_text_ = text;
+	show_claude();
+}
+
+void StatusBar::show_claude() {
+	const std::string& id = engine::Registry::get().default_id();
+	const std::optional<engine::Usage> usage = engine::UsageStore::get().of(id);
+	std::string text = claude_text_;
+	std::string tip = "The AI sessions' state and the default engine (" + engine::Registry::get().engine(id).name() + ")";
+	const double percent = usage ? usage->percent : -1;
+	if (usage) {
+		text += (text.empty() ? "" : "  \xC2\xB7  ") + engine::usage_label(*usage);
+		tip += "\n" + engine::Registry::get().short_name(id) + ": " + engine::usage_detail(*usage);
+	}
+	tip += "\nClick to switch the engine new sessions run on (Mod+Alt+E)";
 	set_text(claude_, text);
+	Rwidget_set_tooltip(claude_, tip.c_str());
+	set_class(claude_, "t-red", percent >= 95);
+	set_class(claude_, "t-amber", percent >= 80 && percent < 95);
+	set_class(claude_, "t-violet", percent < 80);
 }
 
 void StatusBar::refresh() {

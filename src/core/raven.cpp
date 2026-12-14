@@ -17,7 +17,7 @@ namespace {
 
 void run_boxed(void* user_data) {
 	std::unique_ptr<std::function<void()>> task(static_cast<std::function<void()>*>(user_data));
-	(*task)();
+	crash::guarded("UI task", *task);
 }
 
 // A fixed set of detached threads over a queue. Never destroyed (a worker may still be in a
@@ -51,13 +51,7 @@ private:
 			}
 			// an exception would end the process (std::terminate): logged and reported instead, the
 			// worker goes on with the next task
-			try {
-				task();
-			} catch (const std::exception& e) {
-				crash::report_exception("worker thread", e.what());
-			} catch (...) {
-				crash::report_exception("worker thread", "an exception of an unknown type");
-			}
+			crash::guarded("worker thread", task);
 		}
 	}
 	const unsigned threads_;
@@ -111,7 +105,7 @@ void Timer::fire(Rid timer, void* user_data) {
 	if (!self->repeat_) self->id_ = R_INVALID_ID;
 	// the callback may restart or destroy the timer: call a copy
 	auto callback = self->callback_;
-	if (callback) callback();
+	crash::guarded("timer", callback);
 }
 
 Rid find_widget(Rid scope, const char* name) {

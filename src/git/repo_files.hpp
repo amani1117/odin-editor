@@ -2,7 +2,7 @@
 // its git folders (a worktree has its own and points at the repository's common one), its branch,
 // whether HEAD names a commit. ~/dev with 80 repositories is 80 small reads, not 240 processes
 // (each one is tens of milliseconds on Windows). Header only: the places' rule
-// (claude/claude_model) and the status engine (git/status_engine) share it without a library.
+// (session/session_model) and the status engine (git/status_engine) share it without a library.
 // Anything unusual (a reftable repository, core.worktree, an unreadable .git file) answers
 // "unknown" (std::nullopt) and the caller asks git.
 #pragma once

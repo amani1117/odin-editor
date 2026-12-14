@@ -30,6 +30,9 @@ struct Teammate {
 	std::string description;  // what it is for: Claude reads it to decide when to delegate
 	std::string instructions; // its system prompt (the Markdown body)
 	std::vector<std::string> tools; // empty: every tool
+	// the skills it relies on (frontmatter `skills:`, as Claude Code's subagents): checked against its
+	// engine's skills (a missing one is a warning, never an error) and named in its handoffs
+	std::vector<std::string> skills;
 	std::string model;        // "", "haiku", "sonnet", "opus"
 	// the engine a session started as this teammate runs on ("" the session's / the default one):
 	// "codex", "gemini"... (frontmatter `engine:`, an editor key). A teammate Claude Code delegates
@@ -46,6 +49,9 @@ struct Teammate {
 	bool orchestrator = false; // Maestro: always there (customized, never deleted)
 	fs::path file;             // where it is kept ("" built in)
 	std::string plugin;        // Scope::Plugin: the plugin it comes with (its id is "<plugin>:<name>")
+	// an agent the editor did not make: the engine whose own agent file it is ("claude", "kiro", "agy"),
+	// set by that engine's discovery (engine::Setup::discover); "" the editor's own
+	std::string origin;
 };
 
 std::string_view tone_key(Tone tone);
@@ -79,6 +85,31 @@ inline bool editor_own(const Teammate& t) { return t.scope == Scope::BuiltIn || 
 const Teammate* match_agent(const std::vector<Teammate>& team, std::string_view subagent_type);
 // "Decision: …" / "Decisão: …" lines of a message
 std::vector<std::string> decisions_in(std::string_view text);
+
+// ---- skills: what a bot relies on, what each engine has ----
+struct Skill {
+	std::string name, description;
+	std::string source; // "user", "project", a plugin's name
+};
+// an engine's skills (engine::Setup's discovery, kept by Team): Claude Code's in ~/.claude/skills and the
+// projects', Antigravity's in ~/.gemini/config/skills, Codex's in $CODEX_HOME/skills
+struct EngineSkills {
+	std::string engine; // "agy"
+	std::string name;   // "Antigravity"
+	std::vector<Skill> skills;
+};
+// `engine`'s skills in `all`; nullptr when they are not known (nothing is checked then)
+const EngineSkills* skills_of(const std::vector<EngineSkills>& all, std::string_view engine);
+// the engine has the skill ("lint"; a plugin's "kit:lint" answers to "lint" too)
+bool has_skill(const EngineSkills& on, std::string_view name);
+// the skills the bot declares that the engine lacks (none when its skills are not known)
+std::vector<std::string> missing_skills(const Teammate& t, const EngineSkills* on);
+// its declared skills for a roster line or a card: "lint, deploy (not on Antigravity)" ("" none)
+std::string declared_skills_text(const Teammate& t, const EngineSkills* on);
+// what the bot is told of its skills when it gets work on `on`'s engine: the engine's skills (the bot's
+// declared ones first; `whole_list` false: the declared ones only, for an engine that lists its own, Claude
+// Code) and, for a declared one the engine lacks, to do that part another way or report it. "" nothing to say
+std::string skills_handoff(const Teammate& t, const EngineSkills& on, bool whole_list = true);
 
 // ---- best practices: what to fix in a definition ----
 struct Lint {

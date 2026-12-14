@@ -27,9 +27,9 @@ std::vector<fs::path> entries(const fs::path& dir, bool want_dirs) {
 	std::vector<fs::path> out;
 	std::error_code error;
 	if (!fs::is_directory(dir, error)) return out;
-	for (const auto& e : fs::directory_iterator(dir, error)) {
+	for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
 		std::error_code ec;
-		if (want_dirs ? e.is_directory(ec) : e.is_regular_file(ec)) out.push_back(e.path());
+		if (want_dirs ? it->is_directory(ec) : it->is_regular_file(ec)) out.push_back(it->path());
 	}
 	std::sort(out.begin(), out.end());
 	return out;
@@ -252,20 +252,62 @@ SetupText collect_setup(const fs::path& claude_dir, const std::vector<fs::path>&
 	return { text, hex64(fnv1a(text)) };
 }
 
-std::string review_instructions() {
-	return "You review a developer's Claude Code setup (their CLAUDE.md files, agents, skills, hooks and scripts, given on stdin) "
+SetupText collect_parts(const SetupParts& parts, const fs::path& home, size_t cap) {
+	std::string text;
+	const size_t md_cap = cap / 2;
+	for (const auto& [title, file] : parts.instructions) {
+		if (text.size() > md_cap) break;
+		if (std::string md = with_imports(file, home, md_cap / 2); !md.empty()) text += "## " + title + " (" + file.generic_string() + ")\n" + md + "\n\n";
+	}
+	std::string agents;
+	for (const auto& [name, description] : parts.agents) {
+		std::string desc = description;
+		if (desc.size() > 300) desc = desc.substr(0, 300) + "...";
+		for (char& c : desc) {
+			if (c == '\n') c = ' ';
+		}
+		agents += std::format("- {}: {}\n", name, desc);
+	}
+	if (!agents.empty()) text += "## Agents\n" + bounded(agents, cap / 6) + "\n";
+	auto names = [&](const std::vector<std::string>& list, const char* title) {
+		std::string line;
+		for (const std::string& n : list) line += (line.empty() ? "" : ", ") + n;
+		if (!line.empty()) text += std::string("## ") + title + "\n" + bounded(line, 4000) + "\n\n";
+	};
+	names(parts.skills, "Skills (names)");
+	names(parts.mcp_servers, "MCP servers (names)");
+	text = bounded(text, cap);
+	return { text, hex64(fnv1a(text)) };
+}
+
+std::string setup_source(std::string_view engine_id, std::string_view engine_name, const std::vector<std::string>& instructions) {
+	if (engine_id == "claude" || engine_id.empty()) return "CLAUDE.md";
+	if (engine_id == "kiro") return "Kiro steering";
+	// the files it reads at a project's top ("AGENTS.md"; a folder's files are named by the engine)
+	std::string files;
+	for (const std::string& f : instructions) {
+		if (f.find('/') != std::string::npos || f.find('*') != std::string::npos) continue;
+		files += (files.empty() ? "" : " or ") + f;
+	}
+	if (!files.empty()) return files;
+	return std::string(engine_name.empty() ? engine_id : engine_name) + " instructions";
+}
+
+std::string review_instructions(std::string_view engine_name, std::string_view source) {
+	return std::format("You review a developer's {} setup (their {} files, agents, skills, hooks and scripts, given on stdin) "
 		   "and describe the workflow it defines, so an editor can adapt to it. Answer with ONE JSON object and nothing else, no "
-		   "prose, no code fence. Keys:\n"
+		   "prose, no code fence. Keys:\n", engine_name, source) +
+		std::string(
 		   "{\"has_orchestrator\": bool (true when the main session is told to plan/delegate to subagents and coordinate them),\n"
 		   " \"orchestrator\": \"claude-md\" or \"none\",\n"
-		   " \"summary\": \"2 to 4 short lines in the language the CLAUDE.md is written in\",\n"
+		   " \"summary\": \"2 to 4 short lines in the language the ") + std::string(source) + std::string(" is written in\",\n"
 		   " \"git\": {\"who_commits\": \"who commits and pushes\", \"rules\": [\"short rules: worktrees, no force, exceptions...\"]},\n"
 		   " \"stages\": [{\"name\": \"plan\", \"agents\": [\"planner\", \"plan-reviewer\"], \"loop_with\": \"plan-reviewer\", \"max_rounds\": 5}],\n"
 		   " \"status_vocab\": {\"ok\": [\"READY\", \"APPROVED\"], \"warn\": [\"BLOCKED\", \"CHANGES_REQUESTED\"], \"error\": [\"ERROR\"]},\n"
 		   " \"human_contact\": [\"when the user is called\"],\n"
 		   " \"artifacts\": [{\"what\": \"agent reports\", \"path_pattern\": \"~/worktrees/<project>/_painel/<T>-<agent>.md\"}],\n"
 		   " \"agents\": [{\"name\": \"planner\", \"role\": \"produces the plan\", \"model\": \"opus\"}]}\n"
-		   "Use only what the setup says; leave a list empty when it says nothing about it. Status words exactly as written (upper case).";
+		   "Use only what the setup says; leave a list empty when it says nothing about it. Status words exactly as written (upper case).");
 }
 
 std::optional<WorkflowProfile> parse_profile(std::string_view text) {
@@ -335,7 +377,7 @@ std::string join_list(const std::vector<std::string>& items, std::string_view se
 	return out;
 }
 
-WorkflowProfile heuristic_profile(std::string_view setup_text) {
+WorkflowProfile heuristic_profile(std::string_view setup_text, std::string_view source) {
 	WorkflowProfile p;
 	p.source = "heuristic";
 	const std::string low = lower(setup_text);
@@ -374,8 +416,8 @@ WorkflowProfile heuristic_profile(std::string_view setup_text) {
 	// "OK" / "PASS" / "FAIL" are too common to be a vocabulary on their own
 	std::erase_if(p.vocab.ok, [](const std::string& w) { return w == "OK" || w == "PASS"; });
 	std::erase_if(p.vocab.error, [](const std::string& w) { return w == "FAIL"; });
-	p.summary = p.has_orchestrator ? "Your CLAUDE.md runs its own orchestrator: the main session plans and delegates to your bots."
-								   : "No orchestrator of your own was found: Maestro orchestrates your bots.";
+	p.summary = p.has_orchestrator ? std::format("Your {} runs its own orchestrator: the main session plans and delegates to your bots.", source)
+								   : std::string("No orchestrator of your own was found: Maestro orchestrates your bots.");
 	return p;
 }
 
@@ -401,16 +443,20 @@ std::optional<RunOn> stage_override(const WorkflowProfile& p, std::string_view s
 	return RunOn{ found->engine, found->model };
 }
 
-RunOn delegate_run(const RunOn& given, const std::optional<RunOn>& stage, const RunOn& teammate, std::string_view caller_engine) {
+RunOn delegate_run(const RunOn& given, const std::optional<RunOn>& stage, const RunOn& teammate, std::string_view caller_engine,
+	std::string_view default_engine) {
+	// a bot with no engine of its own runs on the caller's engine, else on the default one
+	const std::string fallback(caller_engine.empty() ? default_engine : caller_engine);
 	RunOn r;
 	r.engine = given.engine;
 	if (r.engine.empty() && stage) r.engine = stage->engine;
 	if (r.engine.empty()) r.engine = teammate.engine;
-	if (r.engine.empty()) r.engine = caller_engine.empty() ? std::string("claude") : std::string(caller_engine);
+	if (r.engine.empty()) r.engine = fallback;
 	r.model = given.model;
 	if (r.model.empty() && stage) r.model = stage->model;
-	// the teammate's model on its own engine (none named: Claude Code's)
-	const std::string own = teammate.engine.empty() ? std::string("claude") : teammate.engine;
+	// the teammate's model on its own engine: the one it names, else the default one (its models are picked
+	// from that engine's list), else the caller's
+	const std::string own = !teammate.engine.empty() ? teammate.engine : !default_engine.empty() ? std::string(default_engine) : fallback;
 	if (r.model.empty() && r.engine == own) r.model = teammate.model;
 	return r;
 }
@@ -435,21 +481,28 @@ bool adaptive_mode(std::string_view mode, const WorkflowProfile* profile) {
 	return profile && profile->has_orchestrator;
 }
 
-std::string adaptive_maestro_prompt(const Teammate& maestro, std::string_view roster) {
-	std::string out = std::format(
-		"You are {} {}, the face of this session in the user's editor.\n\n"
-		"The user's CLAUDE.md defines your workflow and is the source of truth: follow it exactly — who commits and pushes, "
-		"the stages, the loops and their limits, which agents to use (including Claude Code's built-in ones when it says so), "
+std::string adaptive_maestro_prompt(const Teammate& maestro, std::string_view roster, const WorkflowOn& on) {
+	const std::string& source = on.source;
+	std::string out = std::format("You are {} {}, the face of this session in the user's editor.\n\n", maestro.emoji, maestro.name);
+	out += std::format(
+		"The user's {0} defines your workflow and is the source of truth: follow it exactly — who commits and pushes, "
+		"the stages, the loops and their limits, which agents to use (including the engine's built-in ones when it says so), "
 		"what each agent must return, and when to call the user. Do not apply any other orchestration rule from the editor. "
-		"Where the CLAUDE.md is silent, act as the main Claude Code session normally would.\n\n"
-		"The editor shows the user what you and the agents do. Its MCP tools (server \"odin\") are there when they "
-		"help and the CLAUDE.md does not say otherwise: editor_state, open_file, show_diff, mark_for_review, set_status, "
+		"Where the {0} is silent, act as the main {1} session normally would.\n",
+		source, on.session_name);
+	// another engine than the one whose setup it is: the session does not load that setup itself
+	if (on.session_engine != on.config_engine)
+		out += std::format("{} does not load the user's {} on its own: read it before you start (the user's and the project's files).\n",
+			on.session_name, source);
+	out += std::format(
+		"\nThe editor shows the user what you and the agents do. Its MCP tools (server \"odin\") are there when they "
+		"help and the {} does not say otherwise: editor_state, open_file, show_diff, mark_for_review, set_status, "
 		"add_place, run_targets / run_logs / run_start / run_stop / run_restart, docker_containers, pipeline_status / job_log, mr_list / mr_detail / mr_threads (read-only), remember; delegate / run_flow to hand work to a bot on another engine or model "
 		"(the roster below says which run where).\n"
 		"When you create or start working in a git worktree or another repository outside the session folder, call the "
 		"editor's add_place with its path (the editor shows it to the user).\n",
-		maestro.emoji, maestro.name);
-	if (!roster.empty()) out += "\nFor reference, the agents and skills the user has (their CLAUDE.md says how to use them):\n" + std::string(roster);
+		source);
+	if (!roster.empty()) out += std::format("\nFor reference, the agents and skills the user has (their {} says how to use them):\n", source) + std::string(roster);
 	return out;
 }
 

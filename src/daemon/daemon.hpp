@@ -16,12 +16,14 @@
 // a container routine is on), the newest pipeline of the repositories a pipeline routine follows
 // (polled only while no editor runs: the editor watches the pipelines it pushed).
 //
-// A run is a headless Claude session (claude -p, stream-json) as the routine's teammate, never
-// with bypass: a permission prompt is answered by the approval rules; a draft never edits; a
-// question is declined (nobody is there); anything else becomes an approval card in the inbox and
-// waits (an hour) for the user. The result, a draft or a failure goes to the inbox (through the
-// editor when it runs: one writer of inbox.json) with a desktop notification whose click opens
-// the editor on it. Limits: the routine's own (an hour's runs, a cooldown, a dedupe key), one run
+// A run is a headless session of its engine (engine/: Claude Code, an ACP agent; its bot's engine,
+// else the engine in use), its events on the service's loop (engine::set_event_dispatcher), as the
+// routine's bot, never with bypass: a permission prompt is answered by the approval rules; a draft
+// never edits; a question is declined (nobody is there); anything else becomes an approval card in
+// the inbox and waits (an hour) for the user. A usage limit pauses it; it resumes on the same
+// engine. (odin-server's service on a host: Claude Code's process, the other engines' one-shot
+// mode.) The result, a draft or a failure goes to the inbox (through the editor when it runs: one
+// writer of inbox.json) with a desktop notification whose click opens the editor on it. Limits: the routine's own (an hour's runs, a cooldown, a dedupe key), one run
 // per routine and two in all, a daily cap for everything (<config>/daemon/settings.json). The
 // computer is kept awake only while a run works. Idle it waits on a condition variable (a
 // heartbeat a minute): no CPU.

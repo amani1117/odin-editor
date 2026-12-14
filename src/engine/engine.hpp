@@ -5,7 +5,9 @@
 //   EngineSession    one live session: start / resume, send a turn, answer, interrupt; it hands
 //                    the UI neutral `Event`s (on the UI thread)
 //   HistoryProvider  the engine's past sessions: where their transcripts are
-//   ConfigProvider   what the user configured for it (agents, skills, MCP servers, instructions)
+//   ConfigProvider   what the user configured for it (agents, skills, MCP servers, instructions):
+//                    engine::Setup's (engine_setup.hpp) for every engine, the one place that knows
+//                    where an engine keeps them
 //   Integration      what the editor installs into it (plugin, hooks, its MCP server)
 //
 // A second engine is these classes plus one registry line (see docs/engines.md).
@@ -20,13 +22,14 @@
 #include <string>
 #include <vector>
 
-namespace ed::claude {
+namespace ed::session {
 struct ImageAttachment;
 struct PastSession;
-} // namespace ed::claude
+} // namespace ed::session
 
 namespace ed::team {
-struct ClaudeSetup;
+struct EngineSetup;
+using ClaudeSetup = EngineSetup;
 struct SetupText;
 } // namespace ed::team
 
@@ -145,7 +148,7 @@ public:
 	virtual bool start(const StartParams& params) = 0;
 	virtual bool running() const = 0;
 	virtual void stop() = 0;
-	virtual void send(const std::string& text, const std::vector<claude::ImageAttachment>& images) = 0;
+	virtual void send(const std::string& text, const std::vector<session::ImageAttachment>& images) = 0;
 	virtual void interrupt() = 0;
 	// stops one background task (a command, a subagent) by its task id; false when the engine
 	// cannot (the caller asks the model instead)
@@ -187,6 +190,13 @@ public:
 	virtual void request_status() {}
 };
 
+// An engine's own history (not the editor's transcripts): where it is and how its files are read
+// (session/session_index reads each format); an empty root: none the editor can read
+struct NativeHistory {
+	fs::path root;
+	std::string format; // "codex-rollout": ~/.codex/sessions/<y>/<m>/<d>/rollout-<time>-<id>.jsonl
+};
+
 class HistoryProvider {
 public:
 	virtual ~HistoryProvider() = default;
@@ -198,6 +208,9 @@ public:
 	virtual fs::path root() const = 0;
 	// the folder of a session's subagents' own transcripts
 	virtual fs::path subagents_dir(const fs::path& session_transcript) const = 0;
+	// the sessions the engine's own CLI keeps outside the editor (Codex's ~/.codex/sessions), read
+	// only: listed with the editor's own, opened as a copy in the editor's transcript shape
+	virtual NativeHistory native() const { return {}; }
 };
 
 class ConfigProvider {
@@ -206,7 +219,7 @@ public:
 	// where the engine keeps the user's configuration
 	virtual fs::path config_dir(const fs::path& home) const = 0;
 	// the user's agents, skills and MCP servers (the team Maestro orchestrates)
-	virtual team::ClaudeSetup discover(const fs::path& home, const std::vector<fs::path>& project_roots) const = 0;
+	virtual team::EngineSetup discover(const fs::path& home, const std::vector<fs::path>& project_roots) const = 0;
 	// the user's setup as text, for the workflow review (instructions, agents, hooks, scripts)
 	virtual team::SetupText setup_text(const fs::path& home, const std::vector<fs::path>& project_roots) const = 0;
 };
@@ -243,6 +256,13 @@ public:
 	// server's ({} none)
 	virtual std::vector<std::string> login_command() const { return {}; }
 	virtual std::vector<std::string> mcp_login_command(const std::string& server) const { (void)server; return {}; }
+	// the engine's own CLI resuming session `session_id` (run in `cwd`) in a terminal: the profile's
+	// resume_args; {} it cannot (the terminal action is hidden for its sessions)
+	virtual std::vector<std::string> resume_command(const fs::path& cwd, const std::string& session_id) const {
+		(void)cwd;
+		const EngineProfile* p = profile_of();
+		return p ? resume_argv(*p, session_id) : std::vector<std::string>{};
+	}
 };
 
 // The engines the editor knows; "claude" is registered at start. `engine(id)` falls back to
@@ -265,10 +285,26 @@ private:
 	std::string default_ = "claude";
 };
 
+// The two meanings of an empty engine id, kept apart (use these, never `id.empty() ? "claude" : id`):
+// - a saved RECORD's engine (sessions.tsv, a run, a board card): "" was written by Claude Code
+//   sessions before engines existed, so it means "claude";
+// - a CHOICE (a bot's engine, a routine's, a flow node's): "" means "the engine in use", so it
+//   follows Registry::default_id() when that changes.
+// What is written to a record: "" for "claude" (sessions.tsv stays readable by older editors).
+inline std::string record_engine(const std::string& id) { return id.empty() ? std::string("claude") : id; }
+inline std::string choice_engine(const std::string& id) { return id.empty() ? Registry::get().default_id() : id; }
+inline std::string stored_engine(const std::string& id) { return id == "claude" ? std::string() : id; }
+
 // registers the built-in engines once (Claude Code)
 void register_builtin();
 // registers every engine of `profiles` (engine_catalog's resolve_profiles): Claude Code, then the
 // ACP ones (Codex, Gemini CLI, OpenCode, Kiro, the user's); an engine already there gets the profile
 void register_engines(const std::vector<EngineProfile>& profiles);
+
+// Where sessions hand their events over (EngineSession::on_events runs there): the UI thread
+// (post_ui) unless set. A process with no window (the background service, daemon/) sets its own
+// loop, once, before it starts a session. engine/engine_dispatch.cpp.
+void set_event_dispatcher(std::function<void(std::function<void()>)> dispatch);
+void post_events(std::function<void()> task);
 
 } // namespace ed::engine

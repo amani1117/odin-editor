@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A stand-in for `claude -p --input-format stream-json --output-format stream-json` whose turns
 use skills, with the lines Claude Code 2.1 writes for them (ODIN_CLAUDE_CMD="python3
-fake_claude_skill.py"), for the skill cards of the chat (claude/agent_protocol, claude/skill_use).
+fake_claude_skill.py"), for the skill cards of the chat (session/agent_protocol, session/skill_use).
 
 Each user message is one turn:
 - "/name args": the user's slash command: the skill's body as a synthetic user message

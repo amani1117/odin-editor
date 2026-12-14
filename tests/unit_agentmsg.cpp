@@ -8,7 +8,7 @@
 #include "agentmsg/agent_queue.hpp"
 #include "agentmsg/agentmsg_tools.hpp"
 #include "agentmsg/messages.hpp"
-#include "claude/agent_protocol.hpp"
+#include "session/agent_protocol.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
 #include "engine/acp_protocol.hpp"
@@ -588,7 +588,7 @@ struct Proc {
 	std::string partial;
 	bool exited = false, acp = false, busy = false, judged = true, turn_ended = false;
 	engine::acp::Client client;
-	claude::Conversation chat;
+	session::Conversation chat;
 	std::function<void(flow::LaunchResult)> done; // a delegation waiting for its verdict
 	std::string teammate, engine;
 };
@@ -653,7 +653,7 @@ struct FakeWorld : flow::Host, Router::Host {
 			engine::acp::Out out;
 			p.client.prompt(text, {}, out);
 			for (const auto& s : out.send) p.process->write(s);
-		} else p.process->write(claude::user_message_line(text) + "\n");
+		} else p.process->write(session::user_message_line(text) + "\n");
 	}
 	// ---- flow::Host ----
 	std::string launch(const flow::LaunchRequest& r, std::function<void(const std::string&)>, std::function<void(flow::LaunchResult)> done) override {
@@ -734,7 +734,7 @@ struct FakeWorld : flow::Host, Router::Host {
 		if (it == procs.end()) return std::nullopt;
 		const auto& blocks = it->second->chat.blocks();
 		for (size_t i = blocks.size(); i-- > 0;) {
-			if (blocks[i].kind == claude::Block::Kind::User) {
+			if (blocks[i].kind == session::Block::Kind::User) {
 				const std::string id = trigger_in(blocks[i].text);
 				return id.empty() ? std::nullopt : std::optional<std::string>(id);
 			}
@@ -765,8 +765,8 @@ struct FakeWorld : flow::Host, Router::Host {
 				std::string report;
 				for (size_t i = p->chat.size(); i-- > 0;) {
 					const auto& b = p->chat.blocks()[i];
-					if (b.kind == claude::Block::Kind::User) break;
-					if (b.kind == claude::Block::Kind::Text && b.agent.empty()) report = b.text + (report.empty() ? "" : "\n" + report);
+					if (b.kind == session::Block::Kind::User) break;
+					if (b.kind == session::Block::Kind::Text && b.agent.empty()) report = b.text + (report.empty() ? "" : "\n" + report);
 				}
 				p->judged = true;
 				flow::LaunchResult r;

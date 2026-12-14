@@ -1,7 +1,7 @@
 #include "account/team_workspace.hpp"
 
 #include "account/crypto.hpp"
-#include "claude/approval_rules.hpp"
+#include "session/approval_rules.hpp"
 #include "core/files.hpp"
 #include "hub/hub_model.hpp"
 #include "routines/routine_model.hpp"
@@ -13,10 +13,10 @@
 
 namespace ed::account {
 
-using claude::ApprovalRule;
-using claude::load_rules;
-using claude::parse_rule;
-using claude::save_rules;
+using session::ApprovalRule;
+using session::load_rules;
+using session::parse_rule;
+using session::save_rules;
 
 namespace {
 

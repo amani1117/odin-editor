@@ -4,8 +4,14 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/config.cpp
 	${PROJECT_SOURCE_DIR}/src/core/command_registry.cpp
+	${PROJECT_SOURCE_DIR}/src/core/log.cpp
+	${PROJECT_SOURCE_DIR}/src/core/scrub.cpp
+	${PROJECT_SOURCE_DIR}/src/core/crash.cpp
+	${PROJECT_SOURCE_DIR}/src/core/privacy.cpp
+	${PROJECT_SOURCE_DIR}/src/core/crash_upload.cpp
 	${PROJECT_SOURCE_DIR}/src/core/keybindings.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/engine_quick.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
 	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/workspace_roots.cpp
@@ -14,25 +20,25 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/workspace/file_look.cpp
 	${PROJECT_SOURCE_DIR}/src/git/git_model.cpp
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/session_index.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/session_workspace.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/clips.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/chat_search.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/skill_use.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_index.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_workspace.cpp
+	${PROJECT_SOURCE_DIR}/src/session/clips.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/chat_search.cpp
+	${PROJECT_SOURCE_DIR}/src/session/skill_use.cpp
+	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
 	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
 	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
 	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
 	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/markdown.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_summary.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/link_parse.cpp
+	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/markdown.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/session/link_parse.cpp
 	${PROJECT_SOURCE_DIR}/src/lsp/lsp_util.cpp
 	${PROJECT_SOURCE_DIR}/src/panels/panel_model.cpp
 	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
@@ -43,6 +49,7 @@ add_executable(editor_unit_tests
 target_include_directories(editor_unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(editor_unit_tests PRIVATE FAKES_DIR="${PROJECT_SOURCE_DIR}/tests/fakes")
 target_link_libraries(editor_unit_tests PRIVATE raven::raven)
+editor_link_remote(editor_unit_tests)
 if(WIN32)
 	target_compile_definitions(editor_unit_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 endif()
@@ -138,7 +145,7 @@ add_test(NAME unit_power COMMAND editor_power_tests)
 # Approval rules, the inbox and routines (the logic: no window, no process)
 add_executable(editor_automation_tests
 	unit_automation.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/session/approval_rules.cpp
 	${PROJECT_SOURCE_DIR}/src/inbox/inbox_model.cpp
 	${PROJECT_SOURCE_DIR}/src/routines/routine_model.cpp
 	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
@@ -158,11 +165,17 @@ add_executable(editor_keybindings_tests
 	unit_keybindings.cpp
 	${PROJECT_SOURCE_DIR}/src/core/keybindings.cpp
 	${PROJECT_SOURCE_DIR}/src/core/command_registry.cpp
+	${PROJECT_SOURCE_DIR}/src/core/log.cpp
+	${PROJECT_SOURCE_DIR}/src/core/scrub.cpp
+	${PROJECT_SOURCE_DIR}/src/core/crash.cpp
+	${PROJECT_SOURCE_DIR}/src/core/privacy.cpp
+	${PROJECT_SOURCE_DIR}/src/core/crash_upload.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
 target_include_directories(editor_keybindings_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(editor_keybindings_tests PRIVATE raven::raven)
+editor_link_remote(editor_keybindings_tests)
 if(WIN32)
 	target_compile_definitions(editor_keybindings_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 endif()
@@ -192,18 +205,18 @@ add_executable(editor_acp_tests
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
 	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
 	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
 	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
 	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_summary.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/session/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/approval_rules.cpp
 	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
 	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
 	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
@@ -219,13 +232,13 @@ set_source_files_properties(${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp PROPER
 add_test(NAME unit_acp COMMAND editor_acp_tests)
 
 # The AI engines as data, the engine choice, the handoff to another engine, and a Codex-shaped ACP
-# adapter (tests/fakes/fake_codex_acp.py) through the ACP client (src/engine, src/claude/handoff)
+# adapter (tests/fakes/fake_codex_acp.py) through the ACP client (src/engine, src/session/handoff)
 add_executable(editor_engines_tests
 	unit_engines.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/engine_catalog.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/engine_picker.cpp
 	${PROJECT_SOURCE_DIR}/src/team/persona.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/handoff.cpp
+	${PROJECT_SOURCE_DIR}/src/session/handoff.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
@@ -233,18 +246,18 @@ add_executable(editor_engines_tests
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
 	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
 	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
 	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
 	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_summary.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/session/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/approval_rules.cpp
 	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
 	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
 	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
@@ -261,11 +274,45 @@ endif()
 add_test(NAME unit_engines COMMAND editor_engines_tests)
 set_tests_properties(unit_engines PROPERTIES TIMEOUT 120)
 
+# Each engine's own setup (src/engine/engine_setup): what each supports, the CLI calls that change its MCP
+# servers (a fake claude / codex / agy / kiro-cli: tests/fakes/fake_mcp_cli.py), each tool's files read
+# (fixtures in a temporary home), the integration, the permission mode
+add_executable(editor_engine_setup_tests
+	unit_engine_setup.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/engine_setup.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/mcp_all.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/skill_dirs.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/engine_usage.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/engine_catalog.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/kiro_model.cpp
+	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp
+	${PROJECT_SOURCE_DIR}/src/panels/claude_integration.cpp
+	${PROJECT_SOURCE_DIR}/src/team/claude_config.cpp
+	${PROJECT_SOURCE_DIR}/src/team/persona.cpp
+	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
+	${PROJECT_SOURCE_DIR}/src/team/workflow.cpp
+	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp)
+target_include_directories(editor_engine_setup_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(editor_engine_setup_tests PRIVATE FAKES_DIR="${PROJECT_SOURCE_DIR}/tests/fakes")
+target_link_libraries(editor_engine_setup_tests PRIVATE raven::raven Threads::Threads)
+if(WIN32)
+	target_compile_definitions(editor_engine_setup_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_engine_setup_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_engine_setup COMMAND editor_engine_setup_tests)
+set_tests_properties(unit_engine_setup PROPERTIES TIMEOUT 120)
+
 # The routines' background service: its logic, its autostart files (written to a temporary folder,
 # nothing registered with the system) (src/daemon)
 add_executable(editor_daemon_tests
 	unit_daemon.cpp
 	${PROJECT_SOURCE_DIR}/src/daemon/daemon_model.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/engine_quick.cpp
 	${PROJECT_SOURCE_DIR}/src/daemon/autostart.cpp
 	${PROJECT_SOURCE_DIR}/src/inbox/inbox_model.cpp
 	${PROJECT_SOURCE_DIR}/src/routines/routine_model.cpp
@@ -274,15 +321,15 @@ add_executable(editor_daemon_tests
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
 	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
 	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_summary.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/session/text_fit.cpp
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
 	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
 	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
@@ -310,15 +357,15 @@ add_executable(editor_mr_tests
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
 	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
 	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_summary.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/session/text_fit.cpp
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
 	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
 	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
@@ -346,15 +393,15 @@ add_executable(editor_clone_tests
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
 	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
 	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_summary.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/session/text_fit.cpp
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
 	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
 	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
@@ -396,9 +443,9 @@ set_tests_properties(unit_remote PROPERTIES TIMEOUT 180)
 add_executable(editor_remote_tools_tests
 	unit_remote_tools.cpp
 	${EDITOR_REMOTE_SOURCES}
-	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/session_index.cpp
+	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_index.cpp
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp)
 target_include_directories(editor_remote_tools_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 editor_link_remote(editor_remote_tools_tests)
@@ -468,10 +515,10 @@ add_test(NAME unit_remote_containers COMMAND editor_remote_containers_tests)
 set_tests_properties(unit_remote_containers PROPERTIES TIMEOUT 180)
 
 # Auto-resume after a usage limit: the reset read from Claude Code's words and events, when to
-# resume, and a fake `claude` that hits the limit (tests/fakes/fake_claude_limit.py) (claude/usage_limit)
+# resume, and a fake `claude` that hits the limit (tests/fakes/fake_claude_limit.py) (session/usage_limit)
 add_executable(editor_usage_limit_tests
 	unit_usage_limit.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/usage_limit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/usage_limit.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp)
 target_include_directories(editor_usage_limit_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -539,23 +586,23 @@ add_executable(editor_board_tests
 	${PROJECT_SOURCE_DIR}/src/board/board_model.cpp
 	${PROJECT_SOURCE_DIR}/src/board/board_index.cpp
 	${PROJECT_SOURCE_DIR}/src/board/background_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/session_index.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/usage_limit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_index.cpp
+	${PROJECT_SOURCE_DIR}/src/session/usage_limit.cpp
 	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
 	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
 	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_summary.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/session/text_fit.cpp
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
 	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
 	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
@@ -584,7 +631,7 @@ add_executable(editor_browser_tests
 	${PROJECT_SOURCE_DIR}/src/browser/inspect.cpp
 	${PROJECT_SOURCE_DIR}/src/browser/resolver.cpp
 	${PROJECT_SOURCE_DIR}/src/browser/links.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
 	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
@@ -605,21 +652,21 @@ endif()
 add_test(NAME unit_browser COMMAND editor_browser_tests)
 set_tests_properties(unit_browser PROPERTIES TIMEOUT 180)
 
-# Session names (src/claude/claude_model): titles derived from first prompts, the user's name over the
+# Session names (src/session/session_model): titles derived from first prompts, the user's name over the
 # engine's over the derived one, Claude Code's title lines (through the session index), sessions.tsv
 add_executable(editor_session_names_tests
 	unit_session_names.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/session_index.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/usage_limit.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_summary.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_index.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/session/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/session/usage_limit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/session/text_fit.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
@@ -679,7 +726,7 @@ add_executable(editor_account_tests
 	${PROJECT_SOURCE_DIR}/src/account/account_view.cpp
 	${PROJECT_SOURCE_DIR}/src/account/device.cpp
 	${PROJECT_SOURCE_DIR}/src/account/team_workspace.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/session/approval_rules.cpp
 	${PROJECT_SOURCE_DIR}/src/routines/routine_model.cpp
 	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp
 	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
@@ -701,7 +748,8 @@ set_tests_properties(unit_account PROPERTIES TIMEOUT 120)
 
 # Multi-engine orchestration (src/flow, docs/flows.md): flow YAML and validation, the graph and its
 # layout, the handoff package, the done signals, budgets and loops; delegations and flows with fake
-# engines (tests/fakes/fake_flow_agent.py: Claude stream-json and ACP) and fan-outs in git worktrees
+# engines (tests/fakes/fake_flow_agent.py: Claude stream-json and ACP) and fan-outs in git worktrees;
+# skills across engines (each engine's Setup over a temporary home, the roster, the handoffs)
 add_executable(editor_flow_tests
 	unit_flows.cpp
 	${PROJECT_SOURCE_DIR}/src/flow/flow_yaml.cpp
@@ -719,19 +767,24 @@ add_executable(editor_flow_tests
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
 	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
 	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
 	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
 	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_summary.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/session/text_fit.cpp
 	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
 	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
+	${PROJECT_SOURCE_DIR}/src/team/claude_config.cpp
+	${PROJECT_SOURCE_DIR}/src/team/persona.cpp
+	${PROJECT_SOURCE_DIR}/src/team/workflow.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/engine_setup.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/kiro_model.cpp
 	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
 target_include_directories(editor_flow_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(editor_flow_tests PRIVATE FAKES_DIR="${PROJECT_SOURCE_DIR}/tests/fakes")
@@ -769,17 +822,17 @@ add_executable(editor_agentmsg_tests
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
 	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
 	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
 	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
 	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_summary.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/session/text_fit.cpp
 	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
 	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
 	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)

@@ -1,6 +1,6 @@
 #include "browser/inspect.hpp"
 
-#include "claude/attachments.hpp"
+#include "session/attachments.hpp"
 
 #include <algorithm>
 #include <format>
@@ -27,7 +27,7 @@ void screenshot_of(std::shared_ptr<CdpClient> cdp, std::string session, PickedEl
 	Json clip = Json::object({ { "x", x }, { "y", y }, { "width", w }, { "height", h }, { "scale", scale / std::max(1.0, e.device_pixel_ratio) } });
 	cdp->send("Page.captureScreenshot", Json::object({ { "format", "png" }, { "clip", std::move(clip) }, { "captureBeyondViewport", true } }),
 		[e = std::move(e), done](const Json& result, const std::string&) mutable {
-			if (auto bytes = claude::base64_decode(result["data"].as_string())) e.screenshot_png = std::move(*bytes);
+			if (auto bytes = session::base64_decode(result["data"].as_string())) e.screenshot_png = std::move(*bytes);
 			done(std::move(e), {});
 		},
 		session);

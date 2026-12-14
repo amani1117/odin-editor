@@ -2,7 +2,7 @@
 
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
-#include "claude/changes_tree.hpp"
+#include "session/changes_tree.hpp"
 #include "core/avatar.hpp"
 #include "git/diff_preview.hpp"
 #include "core/raven.hpp"
@@ -45,17 +45,17 @@ void GitHistory::init() {
 	commit_meta_ = app_.widget("git.commit.meta");
 	// the selected commit's files as a folder tree, the selected file's diff beside it
 	if (const Rid tree = app_.widget("git.commit.tree"); tree != R_INVALID_ID) {
-		commit_tree_ = std::make_unique<claude::ChangesTree>(app_, tree);
-		auto index_of = [](const claude::ChangesTree::Target& t) {
-			return t.kind == claude::ChangesTree::Target::Kind::File && !t.files.empty() ? std::atoi(t.files.front()->id.c_str()) : -1;
+		commit_tree_ = std::make_unique<session::ChangesTree>(app_, tree);
+		auto index_of = [](const session::ChangesTree::Target& t) {
+			return t.kind == session::ChangesTree::Target::Kind::File && !t.files.empty() ? std::atoi(t.files.front()->id.c_str()) : -1;
 		};
-		commit_tree_->on_open = [this, index_of](const claude::ChangesTree::Target& t) { open_commit_file(index_of(t)); };
+		commit_tree_->on_open = [this, index_of](const session::ChangesTree::Target& t) { open_commit_file(index_of(t)); };
 		commit_tree_->on_select = [this] {
 			const auto sel = commit_tree_->selection();
-			if (sel.size() == 1 && sel.front().kind == claude::ChangesTree::Target::Kind::File && !sel.front().files.empty())
+			if (sel.size() == 1 && sel.front().kind == session::ChangesTree::Target::Kind::File && !sel.front().files.empty())
 				preview_commit_file(std::atoi(sel.front().files.front()->id.c_str()));
 		};
-		commit_tree_->on_menu = [this, index_of](const claude::ChangesTree::Target& t, Rid menu) {
+		commit_tree_->on_menu = [this, index_of](const session::ChangesTree::Target& t, Rid menu) {
 			const int index = index_of(t);
 			if (index < 0) return;
 			const Rid open = Rmenu_add_item(menu, "Open Diff");
@@ -337,17 +337,17 @@ void GitHistory::select_commit(const gitmodel::GraphCommit& commit) {
 
 void GitHistory::show_commit_files() {
 	if (!commit_tree_) return;
-	std::vector<claude::ChangesTree::Group> groups;
-	std::vector<claude::ChangesTree::File> files;
+	std::vector<session::ChangesTree::Group> groups;
+	std::vector<session::ChangesTree::File> files;
 	if (!files_.empty()) {
-		claude::ChangesTree::Group g;
+		session::ChangesTree::Group g;
 		g.key = "commit";
 		g.title = std::format("{} file{} changed", files_.size(), files_.size() == 1 ? "" : "s");
 		groups.push_back(std::move(g));
 	}
 	for (size_t i = 0; i < files_.size(); ++i) {
 		const ChangedFile& c = files_[i];
-		claude::ChangesTree::File f;
+		session::ChangesTree::File f;
 		f.group = "commit";
 		f.rel = c.path;
 		f.id = std::to_string(i);

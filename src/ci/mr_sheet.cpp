@@ -2,10 +2,10 @@
 
 #include "app/editor_app.hpp"
 #include "ci/ci_cli.hpp"
-#include "claude/agent_protocol.hpp"
-#include "claude/changes_tree.hpp"
-#include "claude/chat_view.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/agent_protocol.hpp"
+#include "session/changes_tree.hpp"
+#include "session/chat_view.hpp"
+#include "session/sessions.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
@@ -13,6 +13,7 @@
 #include "core/toast.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
+#include "engine/engine_quick.hpp"
 #include "remote/routing.hpp"
 
 #include <algorithm>
@@ -198,16 +199,16 @@ bool NewMrSheet::build() {
 	Rwidget_add_child(desc_box_, desc_);
 	Rslot_set_fill(desc_, 1.0f);
 	// its preview, drawn as the chat draws Markdown
-	conv_ = std::make_unique<claude::Conversation>();
-	view_ = std::make_unique<claude::ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
+	conv_ = std::make_unique<session::Conversation>();
+	view_ = std::make_unique<session::ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
 	Rwidget_add_child(preview_box_, view_->widget());
 	Rslot_set_fill(view_->widget(), 1.0f);
 	view_->set_conversation(conv_.get());
 	view_->fold_steps = false;
 	view_->document = true;
-	tree_ = std::make_unique<claude::ChangesTree>(app_, files_);
-	tree_->on_open = [this](const claude::ChangesTree::Target& t) {
-		if (t.kind != claude::ChangesTree::Target::Kind::File || t.files.empty()) return;
+	tree_ = std::make_unique<session::ChangesTree>(app_, files_);
+	tree_->on_open = [this](const session::ChangesTree::Target& t) {
+		if (t.kind != session::ChangesTree::Target::Kind::File || t.files.empty()) return;
 		app_.docs().open(repo_.dir / t.files.front()->rel);
 	};
 	modal_->on_close = [this] { hide_pickers(); };
@@ -360,7 +361,7 @@ void NewMrSheet::load_diff() {
 			std::string commits, stat, first;
 			int ahead = -1, unpushed = 0;
 			bool remote = false;
-			std::vector<claude::ChangesTree::File> files;
+			std::vector<session::ChangesTree::File> files;
 			int plus = 0, minus = 0;
 		};
 		auto r = std::make_shared<Read>();
@@ -415,7 +416,7 @@ void NewMrSheet::load_diff() {
 				a = e + 1;
 				const size_t t1 = line.find('\t'), t2 = t1 == std::string::npos ? t1 : line.find('\t', t1 + 1);
 				if (t2 == std::string::npos) continue;
-				claude::ChangesTree::File f;
+				session::ChangesTree::File f;
 				f.group = "mr";
 				f.added = std::atoi(line.substr(0, t1).c_str());
 				f.removed = std::atoi(line.substr(t1 + 1, t2 - t1 - 1).c_str());
@@ -453,10 +454,10 @@ void NewMrSheet::load_diff() {
 			unpushed_ = r->unpushed;
 			remote_branch_ = r->remote;
 			Rlist_view_set_virtual_items(commits_, static_cast<int>(commit_rows_.size()), &NewMrSheet::commit_text, this);
-			std::vector<claude::ChangesTree::Group> groups;
+			std::vector<session::ChangesTree::Group> groups;
 			const size_t nfiles = r->files.size();
 			if (nfiles) {
-				claude::ChangesTree::Group g;
+				session::ChangesTree::Group g;
 				g.key = "mr";
 				g.title = std::format("{} file{} changed", nfiles, nfiles == 1 ? "" : "s");
 				g.detail = std::format("{} \xE2\x86\x92 {}", source, target);
@@ -919,10 +920,6 @@ void NewMrSheet::create(bool push_first) {
 
 void NewMrSheet::write_with_ai() {
 	if (ai_running_) return;
-	if (Process::which("claude").empty()) {
-		show_error("Claude Code (claude) is not on the PATH: Write with AI needs it.");
-		return;
-	}
 	if (!git_read_) {
 		set_status("Still reading the commits\xE2\x80\xA6");
 		return;
@@ -930,45 +927,44 @@ void NewMrSheet::write_with_ai() {
 	const int t = Rcombo_box_get_selected(template_);
 	std::string tpl;
 	if (t > 0 && static_cast<size_t>(t) <= templates_.size()) files::read(templates_[static_cast<size_t>(t) - 1].path, tpl);
-	const std::string prompt = ci::ai_prompt(field(pickers_[kSource].input), field(pickers_[kTarget].input), commits_text_, diffstat_, tpl);
-	ai_running_ = true;
-	update_create_button();
-	set_status("Claude (haiku) is writing the title and the description\xE2\x80\xA6");
+	engine::QuickRequest request;
+	request.prompt = ci::ai_prompt(field(pickers_[kSource].input), field(pickers_[kTarget].input), commits_text_, diffstat_, tpl);
+	request.tier = engine::Tier::Cheap;
 	const fs::path cwd = files::config_dir() / "cache" / "mr-draft";
 	std::weak_ptr<bool> alive = alive_;
-	run_async_slow([this, alive, prompt, cwd] {
-		std::error_code ec;
-		fs::create_directories(cwd, ec);
-		// no tools, no MCP, nothing kept: an answer only (a few hundred tokens)
-		const ProcessResult r = Process::run({ "claude", "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--no-session-persistence" }, cwd, prompt);
-		const bool ok = r.started && r.exit_code == 0;
-		auto reply = std::make_shared<std::pair<std::string, std::string>>(ok ? ci::parse_ai_reply(r.out) : std::pair<std::string, std::string>{});
-		const std::string err = ok ? std::string() : trim(r.err.empty() ? r.out : r.err);
-		post_ui([this, alive, reply, err, ok] {
-			const auto a = alive.lock();
-			if (!a || !*a) return;
-			ai_running_ = false;
-			update_create_button();
-			if (!ok || (reply->first.empty() && reply->second.empty())) {
-				set_status("");
-				show_error("Write with AI: no draft came back." + (err.empty() ? std::string() : " " + err.substr(0, 300)));
-				return;
-			}
-			if (!reply->first.empty()) {
-				filling_ = true;
-				Rtext_input_set_text(title_, reply->first.c_str());
-				filling_ = false;
-				title_touched_ = true;
-			}
-			if (!reply->second.empty()) {
-				set_description(reply->second);
-				template_text_ = reply->second; // a template picked now may replace it without asking
-			}
-			show_error("");
-			set_status("Claude's draft: read it, change what is wrong, then create.");
-			update_create_button();
-		});
+	// the default engine's one-shot mode (Claude Code when it has none): no tools, no MCP, nothing kept
+	const engine::QuickCommand command = engine::quick_prompt_async({}, request, cwd, [this, alive](engine::QuickResult r) {
+		const auto a = alive.lock();
+		if (!a || !*a) return;
+		ai_running_ = false;
+		update_create_button();
+		const auto reply = r.ok ? ci::parse_ai_reply(r.text) : std::pair<std::string, std::string>{};
+		if (!r.ok || (reply.first.empty() && reply.second.empty())) {
+			set_status("");
+			show_error("Write with AI: no draft came back." + (r.error.empty() ? std::string() : " " + r.error.substr(0, 300)));
+			return;
+		}
+		if (!reply.first.empty()) {
+			filling_ = true;
+			Rtext_input_set_text(title_, reply.first.c_str());
+			filling_ = false;
+			title_touched_ = true;
+		}
+		if (!reply.second.empty()) {
+			set_description(reply.second);
+			template_text_ = reply.second; // a template picked now may replace it without asking
+		}
+		show_error("");
+		set_status(std::format("{}'s draft: read it, change what is wrong, then create.", r.name));
+		update_create_button();
 	});
+	if (!command.error.empty()) {
+		show_error("Write with AI: " + command.error);
+		return;
+	}
+	ai_running_ = true;
+	update_create_button();
+	set_status(std::format("{} is writing the title and the description\xE2\x80\xA6", command.name));
 }
 
 void NewMrSheet::send_to_agent() {
@@ -984,9 +980,9 @@ void NewMrSheet::send_to_agent() {
 		text += "\nFollow the repository's template (" + files::relative_to(templates_[static_cast<size_t>(t) - 1].path, repo_.dir) + "), its sections in order:\n" +
 				ci::template_body(tpl);
 	}
-	app_.claude().draft_prompt(text, repo_.dir);
+	app_.sessions().draft_prompt(text, repo_.dir);
 	if (modal_ && !modal_->pinned()) modal_->close(); // what was typed stays: the next opening shows it
-	app_.status("Drafted in the Claude composer: review it, then send. Git: New Merge Request\xE2\x80\xA6 brings the sheet back.");
+	app_.status("Drafted in the session's composer: review it, then send. Git: New Merge Request\xE2\x80\xA6 brings the sheet back.");
 }
 
 // ---------------------------------------------------------------------------

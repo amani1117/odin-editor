@@ -45,6 +45,9 @@ struct EngineProfile {
 	// the editor's permission modes (manual, acceptEdits, plan, auto, bypassPermissions) -> the
 	// agent's own mode ids, "a|b" the first the agent offers; empty: the agent's modes are not touched
 	std::vector<std::pair<std::string, std::string>> modes;
+	// the editor's permission mode new sessions on it start in ([ai.engines.<id>] permission_mode;
+	// "" the engine's own default): the Engines window sets it
+	std::string permission_mode;
 	std::string install;    // how to install it: a command to copy
 	std::string login;      // how to log in ("codex login"); "" nothing to do
 	// logged in when one of these files (under the home folder) or variables exists; both empty: not checked
@@ -57,18 +60,33 @@ struct EngineProfile {
 	// run after a throwaway session (the model pickers' probe) to delete the conversation the agent kept
 	// for it ("{session}" its id); {} nothing to delete
 	std::vector<std::string> forget_session;
+	// the engine's own CLI resuming one of its sessions in a terminal ("{id}" the session's id: Codex's
+	// {"codex", "resume", "{id}"}); {} it cannot (the editor hides "Continue in Terminal" for it)
+	std::vector<std::string> resume_args;
 	// how a session runs as one of the engine's own agents (a bot's native persona, team/persona.hpp):
 	// arguments added to its command line ("{agent}" its name: Antigravity's {"--agent", "{agent}"}), or
 	// the agent as the session's ACP mode (OpenCode's and Kiro's agents are their modes)
 	std::vector<std::string> agent_args;
 	bool agent_as_mode = false;
+	// the instructions files the engine reads itself in a project (and up to the repository's top):
+	// Claude Code CLAUDE.md, Codex AGENTS.md, Antigravity GEMINI.md and AGENTS.md; Kiro its
+	// .kiro/steering/*.md ("dir/*" a folder's Markdown files). The flows carry the others' rules to it
+	std::vector<std::string> instructions_files;
+	// it hands work to its own agents with a tool of its own (Claude Code's Agent tool, OpenCode's,
+	// Antigravity's and Kiro's subagents): Maestro on it delegates to them natively
+	bool native_subagents = false;
+	// it tells the model its installed skills itself: a bot is told only the ones it relies on
+	bool lists_skills = false;
+	// models that work whether or not a session listed them, with their names ({"opus", "Opus 5.5"}):
+	// Claude Code's aliases
+	std::vector<std::pair<std::string, std::string>> model_aliases;
 	bool builtin = false;   // one of the editor's own profiles
 	bool configured = false; // [ai.engines.<id>] changes / adds it
 };
 
 // [ai.engines.<id>] as read from editor.toml (core/config)
 struct EngineOverride {
-	std::string id, name, command, model;
+	std::string id, name, command, model, permission_mode;
 	std::vector<std::string> args, env;
 	bool has_args = false, has_env = false, has_client_fs = false, client_fs = false;
 };
@@ -80,6 +98,9 @@ std::vector<EngineProfile> builtin_profiles();
 std::vector<EngineProfile> resolve_profiles(const std::vector<EngineOverride>& configured);
 const EngineProfile* find_profile(const std::vector<EngineProfile>& profiles, std::string_view id);
 inline std::string short_name(const EngineProfile& p) { return p.short_name.empty() ? p.name : p.short_name; }
+// a session of it can run as one of its own agents (a bot's native persona): Claude Code (--agent),
+// an engine with agent arguments (Antigravity) or whose agents are its modes (OpenCode, Kiro)
+inline bool runs_native_agents(const EngineProfile& p) { return p.kind == EngineKind::Claude || !p.agent_args.empty() || p.agent_as_mode; }
 
 // the agent's mode for one of the editor's permission modes: the first candidate `offered`
 // has ("" none maps, or the agent offers none of them)
@@ -94,6 +115,14 @@ std::vector<std::string> launch_argv(const EngineProfile& p, const std::function
 // a session as the engine's own agent `agent`: its arguments added to `argv` (after the command's
 // own), or `mode` set to it; false: the engine cannot run one of its agents
 bool apply_native_agent(const EngineProfile& p, const std::string& agent, std::vector<std::string>& argv, std::string& mode);
+
+// an engine's own command line (`argv`: its default program first, then its arguments) as the profile
+// says it: argv[0] its command (when set), its args right after (Claude Code's [ai.engines.claude])
+void apply_profile_command(const EngineProfile& p, std::vector<std::string>& argv);
+
+// the command line resuming session `session_id` in a terminal: resume_args with "{id}" replaced;
+// {} the engine cannot, or no id
+std::vector<std::string> resume_argv(const EngineProfile& p, const std::string& session_id);
 
 // ---- what is found on this machine ----
 struct Detection {

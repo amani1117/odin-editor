@@ -6,7 +6,7 @@
 #include "app/layout.hpp"
 #include "core/toast.hpp"
 #include "core/modal_panel.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/sessions.hpp"
 #include "core/profile.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
@@ -615,7 +615,7 @@ void Git::ask_claude() {
 	text += "explain each choice briefly, stage the files with git add, but do not continue or commit the " +
 		std::string(op_.active() ? gitmodel::operation_verb(op_.kind) : "merge") + " (I will):\n";
 	for (const auto& l : list) text += "- " + l + "\n";
-	if (!app_.claude().draft(text)) app_.status("Open an AI session first (AI: New Session...).");
+	if (!app_.sessions().draft(text)) app_.status("Open an AI session first (AI: New Session...).");
 }
 
 void Git::update_operation_ui() {
@@ -801,7 +801,7 @@ void Git::init() {
 		if (next.empty()) app_.status("No conflict to resolve.");
 		else open_conflicts(next);
 	}, repo);
-	c.add("git.ask_claude", "Git: Ask Claude to Resolve the Conflicts", "", [this] { ask_claude(); }, repo);
+	c.add("git.ask_claude", "Git: Ask the Agent to Resolve the Conflicts", "", [this] { ask_claude(); }, repo);
 	c.add("git.diff_file", "Git: Diff Current File", "", [this] {
 		const std::string path = repo_relative_of_current(nullptr);
 		if (path.empty()) return;

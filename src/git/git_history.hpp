@@ -17,7 +17,7 @@ namespace ed {
 class EditorApp;
 class Git;
 class DiffPreview;
-namespace claude {
+namespace session {
 class ChangesTree;
 }
 
@@ -72,7 +72,7 @@ private:
 	std::unique_ptr<CommitGraphView> graph_;
 	Rid views_ = R_INVALID_ID, tabs_[3] = { R_INVALID_ID, R_INVALID_ID, R_INVALID_ID };
 	Rid commit_title_ = R_INVALID_ID, commit_meta_ = R_INVALID_ID;
-	std::unique_ptr<claude::ChangesTree> commit_tree_;
+	std::unique_ptr<session::ChangesTree> commit_tree_;
 	std::unique_ptr<DiffPreview> commit_preview_;
 	int preview_generation_ = 0;
 	Rid stash_list_ = R_INVALID_ID, tag_list_ = R_INVALID_ID, graph_menu_ = R_INVALID_ID;

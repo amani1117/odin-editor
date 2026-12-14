@@ -4,7 +4,8 @@
 //     background commands, routine runs, remote sessions with their host), what it does now, for
 //     how long, its state (working / waiting for you / paused until HH:MM / stalled) and one-click
 //     actions (open, stop, allow / deny a prompt, resume)
-//   - history: the tasks read from Claude Code's transcripts (board/board_index: an index kept under
+//   - history: the tasks read from every engine's transcripts (Claude Code's, the ACP engines' the editor
+//     keeps: session::history_roots; board/board_index: an index kept under
 //     <config>/board, updated on a worker, only new or changed transcripts read)
 //   - Board view (Running · Waiting for you · Done · Failed / Stopped) or Timeline view (grouped by day)
 //   - the selected task: its summary, files with their review boxes and diffs, its steps; Open
@@ -20,6 +21,7 @@
 
 #include <Raven.h>
 
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -29,11 +31,11 @@
 namespace ed {
 
 class ModalPanel;
-namespace claude {
+namespace session {
 class AgentView;
 class ChatView;
 class Conversation;
-} // namespace claude
+} // namespace session
 namespace board {
 class BoardIndex;
 }
@@ -104,7 +106,7 @@ private:
 	std::string engine_of(const board::Task& task) const;
 	const board::Task* task(const std::string& id) const;
 	const Live* live(const std::string& id) const;
-	claude::AgentView* view_of_session(const std::string& claude_id) const;
+	session::AgentView* view_of_session(const std::string& claude_id) const;
 	RichList::Row live_row(const Live& item, double now) const;
 	RichList::Row task_row(const board::Task& task, int64_t now, bool timeline) const;
 	static void on_button(Rid button, void* user_data);
@@ -117,6 +119,8 @@ private:
 	uint64_t index_revision_ = 0;
 	double last_live_index_ = 0.0;
 	std::vector<board::Task> history_;
+	// every engine's history root (engine id, its folder): the folders indexed, a task's engine without a record
+	std::vector<std::pair<std::string, std::filesystem::path>> history_roots_;
 	std::vector<Live> live_;
 	std::vector<const board::Task*> shown_; // the filtered history, newest first
 	std::map<std::string, std::pair<double, double>> turn_seen_; // session key -> (turn seconds, cost) last noted
@@ -133,8 +137,8 @@ private:
 	std::unique_ptr<ModalPanel> modal_;
 	std::unique_ptr<RichList> columns_[4];
 	std::unique_ptr<RichList> timeline_, files_, steps_list_;
-	std::unique_ptr<claude::Conversation> conv_;
-	std::unique_ptr<claude::ChatView> summary_;
+	std::unique_ptr<session::Conversation> conv_;
+	std::unique_ptr<session::ChatView> summary_;
 	uint32_t revision_ = 0;
 	Timer live_timer_, tick_timer_, search_timer_, open_timer_;
 	int open_tries_ = 0;

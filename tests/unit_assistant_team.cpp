@@ -110,6 +110,8 @@ public:
 	}
 	bool starter_pack() const override { return false; }
 	std::string default_engine() const override { return "claude"; }
+	std::string config_engine_name() const override { return config_name_; }
+	std::string config_name_; // "" not known: the agent's file says
 	std::vector<as::EngineInfo> engines(bool refresh, const std::string& only) override {
 		refreshed_ = refresh ? (only.empty() ? std::string("all") : only) : refreshed_;
 		as::EngineInfo claude{ "claude", "Claude Code", "Claude", "claude", true, "ready", "", "", {}, true, false, "", true };
@@ -218,6 +220,9 @@ public:
 			list.push_back(t);
 		}
 		members_ = list;
+	}
+	std::vector<team::EngineSkills> engine_skills() const override {
+		return { { "claude", "Claude Code", { { "deploy", "Deploys", "user" } } }, { "codex", "Codex", { { "lint", "Lints", "user" } } } };
 	}
 	const team::WorkflowProfile* workflow() override { return &profile_; }
 	bool set_workflow(const team::WorkflowProfile& p, std::string&) override {
@@ -390,6 +395,12 @@ void test_teammate_set(FakeStore& store) {
 	{
 		as::Change c = as::teammate_set(store, Json::object({ { "id", "code-reviewer" }, { "description", "Reviews code: style, correctness and tests, before a merge." } }));
 		CHECK(!c.apply && c.error.find("write_file") != std::string::npos);
+		CHECK(c.error.find("is your Claude Code agent") != std::string::npos); // its file is not Kiro's
+		// the team reads Kiro's configuration: the owner is Kiro
+		store.config_name_ = "Kiro";
+		as::Change k = as::teammate_set(store, Json::object({ { "id", "code-reviewer" }, { "description", "Reviews code." } }));
+		CHECK(k.error.find("is your Kiro agent") != std::string::npos && k.error.find("which Kiro uses everywhere") != std::string::npos);
+		store.config_name_.clear();
 		as::Change w = as::teammate_set(store, Json::object({ { "id", "code-reviewer" }, { "description", "Reviews code: style, correctness and tests, before a merge." },
 												  { "write_file", true } }));
 		CHECK(w.apply && has_line(w.diff, "rewrites your agent's file"));
@@ -427,6 +438,28 @@ void test_teammate_set(FakeStore& store) {
 		as::Change i = as::teammate_set(store, Json::object({ { "id", "revi" }, { "engine", "opencode" } }));
 		CHECK(i.apply && has_line(i.notes, "not installed"));
 	}
+}
+
+// skills: the ones a bot relies on, checked against its engine's (a warning, never an error)
+void test_skills(FakeStore& store) {
+	as::Change c = as::teammate_set(store, Json::object({ { "id", "Maestro" }, { "skills", Json::array({ "deploy", "lint" }) } }));
+	CHECK(c.error.empty() && c.apply && has_line(c.diff, "skills: none") && has_line(c.diff, "deploy, lint"));
+	CHECK(has_line(c.notes, "lint is not on Claude Code"));
+	std::string error;
+	CHECK(c.apply(error) && read(store.personal_file("maestro")).find("skills: deploy, lint") != std::string::npos);
+	const Json list = as::team_list(store);
+	const Json& maestro = list["teammates"][0];
+	CHECK(maestro["skills"].size() == 2 && maestro["skill_warnings"].size() == 1 && maestro["skill_warnings"][0].as_string().find("lint is not on Claude Code") == 0);
+	CHECK(!list["teammates"][1].has("skills") && !list["teammates"][1].has("skill_warnings"));
+	c.undo();
+	CHECK(store.find("maestro")->skills.empty());
+	// a new bot on Codex declaring both: lint is there, deploy is not
+	as::Change n = as::teammate_create(store, Json::object({ { "name", "Linta" }, { "role", "linter" }, { "engine", "codex" },
+												{ "description", "Lints a change and reports the problems; use it before a review." }, { "skills", "lint, deploy" } }));
+	CHECK(n.apply && has_line(n.diff, "skills: lint, deploy") && has_line(n.notes, "deploy is not on Codex"));
+	CHECK(n.apply(error) && store.find("linta") && (store.find("linta")->skills == std::vector<std::string>{ "lint", "deploy" }));
+	n.undo();
+	CHECK(!store.find("linta"));
 }
 
 void test_teammate_create(FakeStore& store) {
@@ -582,6 +615,7 @@ int main() {
 		test_reads(store);
 		test_teammate_set(store);
 		test_teammate_create(store);
+		test_skills(store);
 		test_workflow(store);
 	}
 	fs::remove_all(tmp, error);

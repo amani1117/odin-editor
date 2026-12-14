@@ -35,7 +35,7 @@ bool save_settings(const Settings& s) {
 
 // ---------------------------------------------------------------------------
 
-Verdict decide(const std::vector<claude::ApprovalRule>& rules, const HeadlessAsk& ask, std::string& why) {
+Verdict decide(const std::vector<session::ApprovalRule>& rules, const HeadlessAsk& ask, std::string& why) {
 	if (ask.tool == "AskUserQuestion") {
 		why = "Nobody is at the editor to answer (this routine runs in the background service). Decide with what you know, say what you "
 			  "assumed, or use the request_approval tool for a decision only the user can make.";
@@ -46,13 +46,13 @@ Verdict decide(const std::vector<claude::ApprovalRule>& rules, const HeadlessAsk
 		why = "This routine runs in draft mode: do not edit files. Write what you would change in your last message instead.";
 		return Verdict::Deny;
 	}
-	claude::ApprovalAsk a;
+	session::ApprovalAsk a;
 	a.tool = ask.tool;
 	a.input = ask.input;
 	a.cwd = ask.cwd;
 	a.teammate = ask.teammate;
-	if (const auto d = claude::decide(rules, a)) {
-		if (*d == claude::ApprovalRule::Decision::Allow) return Verdict::Allow;
+	if (const auto d = session::decide(rules, a)) {
+		if (*d == session::ApprovalRule::Decision::Allow) return Verdict::Allow;
 		why = "An approval rule of the editor denies this.";
 		return Verdict::Deny;
 	}
@@ -254,5 +254,99 @@ std::string inbox_id_of_url(std::string_view url) {
 	}
 	return out;
 }
+
+std::string routine_engine(std::string_view bot_engine, std::string_view default_engine) {
+	if (!bot_engine.empty()) return std::string(bot_engine);
+	if (!default_engine.empty()) return std::string(default_engine);
+	return "claude";
+}
+
+RoutineCommand routine_command(const std::string& engine_id, const std::string& prompt, const std::string& instructions,
+	const std::function<std::string(const std::string&)>& which, const std::function<std::string(const std::string&)>& name_of) {
+	RoutineCommand c;
+	const std::string id = engine_id.empty() ? std::string("claude") : engine_id;
+	const auto name = [&](const std::string& e) { return name_of ? name_of(e) : e; };
+	const bool claude_there = which && !which("claude").empty();
+	if (id == "claude") {
+		c.engine_id = id;
+		c.claude = true;
+		if (!claude_there) c.error = std::format("{} is not installed (claude is not on the PATH).", name(id));
+		return c;
+	}
+	engine::QuickRequest request;
+	request.prompt = prompt;
+	request.system_prompt = instructions;
+	request.tier = engine::Tier::Default;
+	engine::QuickCommand quick = engine::quick_command(id, request, which, name_of);
+	if (!quick.error.empty()) {
+		c.engine_id = id;
+		c.error = quick.error;
+		return c;
+	}
+	if (quick.fell_back()) {
+		c.note = engine::quick_program(id).empty() ? std::format("{} has no one-shot mode: {} ran it", name(id), name(quick.engine_id))
+												   : std::format("{} is not installed: {} ran it", name(id), name(quick.engine_id));
+		if (quick.engine_id == "claude") { // Claude Code: its full session, not its one-shot mode
+			c.engine_id = "claude";
+			c.claude = true;
+			return c;
+		}
+	}
+	c.engine_id = quick.engine_id;
+	c.quick = std::move(quick);
+	return c;
+}
+
+} // namespace ed::daemon
+
+namespace ed::daemon {
+
+RoutineEngine routine_session_engine(const std::string& wanted, const std::string& in_use, bool fallback,
+	const std::function<bool(const std::string&)>& installed, const std::function<std::string(const std::string&)>& name_of) {
+	RoutineEngine e;
+	const std::string id = wanted.empty() ? (in_use.empty() ? std::string("claude") : in_use) : wanted;
+	const auto name = [&](const std::string& x) { return name_of ? name_of(x) : x; };
+	const auto there = [&](const std::string& x) { return installed && installed(x); };
+	e.engine_id = id;
+	if (there(id)) return e;
+	if (fallback) {
+		for (const std::string& other : { in_use, std::string("claude") }) {
+			if (other.empty() || other == id || !there(other)) continue;
+			e.engine_id = other;
+			e.note = std::format("{} is not installed: {} ran it", name(id), name(other));
+			return e;
+		}
+	}
+	e.error = std::format("{} is not installed.", name(id));
+	return e;
+}
+
+void RunReader::line(const Json& j) {
+	const std::string& type = j["type"].as_string();
+	if (type == "system" && j["subtype"].as_string() == "init") {
+		if (const std::string& id = j["session_id"].as_string(); !id.empty()) session_id = id;
+	} else if (type == "assistant" && j["parent_tool_use_id"].is_null()) {
+		// the main agent's words: a tool call starts its answer over (what it says last is the result)
+		for (const Json& block : j["message"]["content"].items()) {
+			const std::string& kind = block["type"].as_string();
+			if (kind == "tool_use") answer.clear();
+			else if (kind == "text" && !block["text"].as_string().empty()) answer += (answer.empty() ? "" : "\n\n") + block["text"].as_string();
+		}
+	} else if (type == "result") {
+		finished = true;
+		failed = j["is_error"].as_bool() || (j["subtype"].is_string() && j["subtype"].as_string() != "success");
+		said = j["result"].is_string() && !j["result"].as_string().empty() ? j["result"].as_string() : answer;
+		const size_t from = said.find_first_not_of(" \t\r\n"), to = said.find_last_not_of(" \t\r\n");
+		said = from == std::string::npos ? std::string() : said.substr(from, to - from + 1);
+		if (session_id.empty()) session_id = j["session_id"].as_string();
+	}
+}
+
+std::string run_session_id(const Json& data) {
+	const std::string& id = data["session_id"].as_string();
+	return id.empty() ? data["claude_id"].as_string() : id;
+}
+
+std::string run_engine(const Json& data) { return data["engine"].as_string(); }
 
 } // namespace ed::daemon

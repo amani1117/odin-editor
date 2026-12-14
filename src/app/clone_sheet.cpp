@@ -3,7 +3,7 @@
 #include "app/editor_app.hpp"
 #include "board/jobs.hpp"
 #include "ci/ci_cli.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/sessions.hpp"
 #include "core/files.hpp"
 #include "core/json.hpp"
 #include "core/modal_panel.hpp"
@@ -862,7 +862,7 @@ void CloneSheet::on_done(const clone::Job::Result& r) {
 	}
 	if (job_ai_) {
 		const std::string engine = job_request_.engine;
-		post_ui([this, dest, engine] { app_.claude().new_session(dest, "maestro", engine); });
+		post_ui([this, dest, engine] { app_.sessions().new_session(dest, "maestro", engine); });
 	}
 	app_.toast().show(Toast::Kind::Info, "Cloned " + job_name_ + " into " + shown(dest),
 		job_after_ == After::None && !remote_dest ? "Open" : "", [this, dest] { app_.workspace().open_folder(dest); }, 6.0);

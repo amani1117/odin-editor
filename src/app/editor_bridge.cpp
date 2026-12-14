@@ -9,7 +9,7 @@
 #include "flow/flow_center.hpp"
 #include "agentmsg/agentmsg_center.hpp"
 #include "browser/browser.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/sessions.hpp"
 #include "core/files.hpp"
 #include "ci/ci_center.hpp"
 #include "inbox/inbox.hpp"
@@ -26,6 +26,10 @@
 #include "assistant/assistant_model.hpp"
 #include "assistant/team_store.hpp"
 #include "assistant/team_tools.hpp"
+#include "engine/engine.hpp"
+#include "engine/engine_detect.hpp"
+#include "engine/engine_setup.hpp"
+#include "engine/engines_window.hpp"
 #include "git/git.hpp"
 #include "git/status_engine.hpp"
 #include "git/repo_files.hpp"
@@ -272,7 +276,7 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 	if (app_.agentmsg().dispatch(method, params, reply)) return;
 	if (method == "ask_user") {
 		Question q;
-		q.session = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+		q.session = app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
 		q.question = params["question"].as_string();
 		for (const Json& o : params["options"].items()) {
 			if (o.is_string() && !o.as_string().empty()) q.options.push_back(o.as_string());
@@ -288,7 +292,7 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 	}
 	if (method == "request_approval") {
 		Inbox::Approval a;
-		a.session = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+		a.session = app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
 		a.title = params["title"].as_string();
 		a.body = params["body"].as_string();
 		for (const Json& o : params["actions"].items()) {
@@ -355,6 +359,7 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 		return;
 	}
 	if (team_tool(method, params, reply)) return;
+	if (engine_tool(method, params, reply)) return;
 	Json result;
 	if (method == "run_targets") result = run_targets();
 	else if (method == "search_scope_get") result = search_scope_get();
@@ -371,19 +376,19 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 	else if (method == "add_place") result = add_place(params);
 	else if (method == "set_status") result = set_status(params);
 	else if (method == "save_clip") {
-		const std::string key = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+		const std::string key = app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
 		const std::string clip = params["text"].as_string();
-		if (key.empty()) result = text("No Claude session of the editor matches this one: open it in the editor first.", true);
+		if (key.empty()) result = text("No AI session of the editor matches this one: open it in the editor first.", true);
 		else if (clip.find_first_not_of(" \t\r\n") == std::string::npos) result = text("save_clip needs a text.", true);
 		else {
-			claude::ClipList* list = app_.claude().clips_of(key);
-			claude::Clip c;
+			session::ClipList* list = app_.sessions().clips_of(key);
+			session::Clip c;
 			c.text = clip;
 			c.label = params["label"].as_string();
-			c.source = "Claude";
+			c.source = "Agent";
 			if (list && !list->add(std::move(c)).empty()) {
 				list->save();
-				app_.claude().clips_changed(key);
+				app_.sessions().clips_changed(key);
 				result = text(std::format("Saved to the session's clips ({} now).", list->items().size()));
 			} else {
 				result = text("Could not save the clip.", true);
@@ -532,7 +537,7 @@ void EditorBridge::run_editor_command(const Json& params, ipc::Server::Reply rep
 	// it quits, deletes, resets...: the user's word first (a card in the assistant, else the inbox)
 	if (app_.assistant().confirm(session, "Run “" + title + "”?", run)) return;
 	Inbox::Approval a;
-	a.session = app_.claude().resolve_session(session, fs::path(params["cwd"].as_string()));
+	a.session = app_.sessions().resolve_session(session, fs::path(params["cwd"].as_string()));
 	a.title = "Run the editor command “" + title + "”?";
 	a.body = "An AI session asks to run `" + id + "` in the editor.";
 	a.actions = { "Run" };
@@ -586,13 +591,159 @@ bool EditorBridge::team_tool(const std::string& method, const Json& params, ipc:
 	for (const std::string& n : change->notes) detail.push_back("\xE2\x9A\xA0 " + n);
 	if (app_.assistant().confirm(session, change->title, run, detail, "Apply")) return true;
 	Inbox::Approval a;
-	a.session = app_.claude().resolve_session(session, fs::path(params["cwd"].as_string()));
+	a.session = app_.sessions().resolve_session(session, fs::path(params["cwd"].as_string()));
 	a.title = change->title;
 	for (const std::string& line : detail) a.body += "- " + line + "\n";
 	a.actions = { "Apply" };
 	a.timeout_s = 600;
 	a.reply = [run](Json r) { run(r["result"]["text"].as_string() == "The user chose: Apply"); };
 	app_.inbox().request_approval(std::move(a));
+	return true;
+}
+
+bool EditorBridge::engine_tool(const std::string& method, const Json& params, ipc::Server::Reply& reply) {
+	if (method != "engine_setup_get" && method != "engine_mcp_add" && method != "engine_mcp_remove") return false;
+	if (!team_store_) team_store_ = assistant::app_team_store(app_);
+	auto answer = [reply](const std::string& message, bool error) { reply(Json::object({ { "result", text(message, error) } })); };
+	const assistant::Pick pick = assistant::resolve_engine(params["engine"].as_string(), team_store_->engines(false, {}));
+	if (!pick.found) {
+		if (!pick.error.empty()) {
+			answer(pick.error, true);
+			return true;
+		}
+		std::string ids;
+		for (const auto& e : engine::Registry::get().all()) ids += (ids.empty() ? "" : ", ") + e->id();
+		answer(std::format("Which engine? ({})", ids), true);
+		return true;
+	}
+	const std::string id = pick.value.empty() ? team_store_->default_engine() : pick.value;
+	std::shared_ptr<const engine::Setup> setup = engine::setup_of(id);
+	const engine::SetupContext ctx = app_.engines().context();
+	const std::string session = params["session"].as_string();
+	const std::string engine_name = setup->profile().name;
+	std::weak_ptr<bool> alive = alive_;
+
+	if (method == "engine_setup_get") {
+		const engine::SetupStatus status = setup->status(engine::Detector::get().of(id));
+		const std::vector<engine::SetupModel> models = setup->models();
+		run_async_slow([setup, ctx, status, models, answer] {
+			engine::SetupSnapshot s = engine::read_setup(*setup, ctx);
+			s.status = status;
+			s.models = models;
+			post_ui([answer, text = engine::snapshot_json(s).dump()] { answer(text, false); });
+		});
+		return true;
+	}
+
+	if (!setup->caps().mcp_write) {
+		std::string why;
+		if (method == "engine_mcp_add") setup->mcp_add_argv({}, why);
+		else setup->mcp_remove_argv({}, {}, why);
+		answer(why + " (engine_setup_get lists its MCP servers, read only)", true);
+		return true;
+	}
+	// the user's word first: a card in the assistant's drawer (another session: the inbox)
+	auto ask = [this, session, params](const std::string& title, std::vector<std::string> detail, std::function<void(bool)> run) {
+		if (app_.assistant().confirm(session, title, run, detail, "Apply")) return;
+		Inbox::Approval a;
+		a.session = app_.sessions().resolve_session(session, fs::path(params["cwd"].as_string()));
+		a.title = title;
+		for (const std::string& line : detail) a.body += "- " + line + "\n";
+		a.actions = { "Apply" };
+		a.timeout_s = 600;
+		a.reply = [run](Json r) { run(r["result"]["text"].as_string() == "The user chose: Apply"); };
+		app_.inbox().request_approval(std::move(a));
+	};
+
+	if (method == "engine_mcp_add") {
+		engine::McpSpec spec;
+		spec.name = params["name"].as_string();
+		spec.command = params["command"].as_string_or(params["url"].as_string());
+		for (const Json& a : params["args"].items()) spec.args.push_back(a.as_string());
+		if (params["env"].is_object()) {
+			for (const auto& [k, v] : params["env"].members()) spec.env.push_back(k + "=" + v.as_string());
+		} else {
+			for (const Json& e : params["env"].items()) spec.env.push_back(e.as_string());
+		}
+		spec.scope = params["scope"].as_string();
+		const bool url = spec.command.starts_with("http://") || spec.command.starts_with("https://");
+		spec.transport = url ? "http" : "stdio";
+		if (spec.scope.empty() && !setup->caps().mcp_scopes.empty()) spec.scope = setup->caps().mcp_scopes.front();
+		std::string error;
+		// the command the card shows (values of the environment hidden)
+		engine::McpSpec shown = spec;
+		for (std::string& e : shown.env) e = e.substr(0, e.find('=')) + "=\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2";
+		std::vector<std::string> argv = setup->mcp_add_argv(shown, error);
+		if (spec.name.empty() || spec.command.empty()) error = "engine_mcp_add needs a name and a command (or url).";
+		if (!error.empty()) {
+			answer(error, true);
+			return true;
+		}
+		std::string line;
+		for (const std::string& w : argv) line += (line.empty() ? "" : " ") + w;
+		const std::string title = "Add the MCP server \xE2\x80\x9C" + spec.name + "\xE2\x80\x9D to " + engine_name + "?";
+		ask(title, { "runs: " + line, "scope: " + spec.scope }, [this, alive, setup, ctx, spec, session, engine_name, answer, line](bool yes) {
+			if (!yes) return answer("The user did not apply it: nothing changed.", false);
+			run_async_slow([this, alive, setup, ctx, spec, session, engine_name, answer, line] {
+				const engine::OpResult r = setup->add_mcp(ctx, spec);
+				post_ui([this, alive, setup, ctx, spec, session, engine_name, answer, line, r] {
+					const auto a = alive.lock();
+					if (!a || !*a) return;
+					if (!r.ok) {
+						app_.assistant().record(session, engine_name + ": adding " + spec.name + " \xE2\x80\x94 failed: " + r.error, std::nullopt, false);
+						return answer("Could not add it: " + r.error, true);
+					}
+					// Undo: removed again through the same CLI
+					auto undo = [setup, ctx, spec] {
+						run_async_slow([setup, ctx, spec] { setup->remove_mcp(ctx, spec.name, spec.scope); });
+					};
+					app_.assistant().record_change(session, engine_name + ": added MCP server " + spec.name, undo, { line });
+					answer(engine_name + ": added the MCP server " + spec.name + " (" + spec.scope + "). New sessions of " + engine_name + " have it.", false);
+				});
+			});
+		});
+		return true;
+	}
+
+	// engine_mcp_remove: the server as listed (its scope, its project), then the user's word
+	const std::string name = params["name"].as_string();
+	if (name.empty()) {
+		answer("engine_mcp_remove needs the server's name (engine_setup_get lists them).", true);
+		return true;
+	}
+	run_async_slow([this, alive, setup, ctx, name, answer, ask, session, engine_name, scope = params["scope"].as_string()] {
+		std::string error;
+		const std::vector<engine::McpEntry> list = setup->mcp_servers(ctx, error);
+		post_ui([this, alive, setup, ctx, name, answer, ask, session, engine_name, list, error, scope] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			const engine::McpEntry* found = nullptr;
+			for (const engine::McpEntry& e : list) {
+				if (e.name == name && (scope.empty() || e.scope == scope)) found = &e;
+			}
+			if (!found) return answer("No MCP server " + name + " in " + engine_name + (error.empty() ? std::string() : " (" + error + ")") + ".", true);
+			if (!found->removable) return answer(name + " comes with a plugin: it is not removed on its own.", true);
+			const engine::McpEntry e = *found;
+			std::string why;
+			std::string line;
+			for (const std::string& w : setup->mcp_remove_argv(e.name, e.scope, why)) line += (line.empty() ? "" : " ") + w;
+			ask("Remove the MCP server \xE2\x80\x9C" + e.name + "\xE2\x80\x9D from " + engine_name + "?",
+				{ "runs: " + line, "was: " + e.transport + " " + e.target, "no Undo: add it again with its command to bring it back" },
+				[this, alive, setup, ctx, e, session, engine_name, answer](bool yes) {
+					if (!yes) return answer("The user did not apply it: nothing changed.", false);
+					run_async_slow([this, alive, setup, ctx, e, session, engine_name, answer] {
+						const engine::OpResult r = setup->remove_mcp(ctx, e.name, e.scope, e.project);
+						post_ui([this, alive, e, session, engine_name, answer, r] {
+							const auto a = alive.lock();
+							if (!a || !*a) return;
+							app_.assistant().record(session, engine_name + ": removed MCP server " + e.name + (r.ok ? std::string() : " \xE2\x80\x94 failed: " + r.error), std::nullopt, r.ok);
+							if (r.ok) answer(engine_name + ": removed the MCP server " + e.name + ".", false);
+							else answer("Could not remove it: " + r.error, true);
+						});
+					});
+				});
+		});
+	});
 	return true;
 }
 
@@ -806,7 +957,7 @@ Json EditorBridge::open_view(const Json& params) {
 	if (name.starts_with("settings")) {
 		static const std::pair<const char*, int> sections[] = { { "editor", 0 }, { "appearance", 1 }, { "theme", 1 }, { "keymap", 2 },
 			{ "shortcuts", 3 }, { "keyboard", 3 }, { "files", 4 }, { "search", 4 }, { "git", 5 }, { "review", 5 }, { "ai", 6 }, { "engines", 6 },
-			{ "claude", 7 }, { "approval", 7 }, { "panels", 8 }, { "remote", 9 }, { "privacy", 10 }, { "account", 11 } };
+			{ "sessions", 7 }, { "claude", 7 }, { "approval", 7 }, { "panels", 8 }, { "remote", 9 }, { "privacy", 10 }, { "account", 11 } };
 		const std::string section = name.size() > 9 ? name.substr(9) : std::string();
 		int index = -1;
 		for (const auto& [key, i] : sections) {
@@ -815,7 +966,7 @@ Json EditorBridge::open_view(const Json& params) {
 				break;
 			}
 		}
-		if (!section.empty() && index < 0) return text("No Settings section " + section + ": editor, appearance, keymap, shortcuts, files, git, ai, claude, panels, remote, privacy, account.", true);
+		if (!section.empty() && index < 0) return text("No Settings section " + section + ": editor, appearance, keymap, shortcuts, files, git, ai, sessions, panels, remote, privacy, account.", true);
 		app_.layout().open_settings(index);
 		app_.assistant().record(params["session"].as_string(), section.empty() ? "Opened Settings" : "Opened Settings \xE2\x80\xBA " + section);
 		return text(section.empty() ? "Opened Settings." : "Opened Settings at " + section + ".");
@@ -824,7 +975,7 @@ Json EditorBridge::open_view(const Json& params) {
 		{ "pipelines", { "ci.show", "Pipelines & MRs" } }, { "merge_requests", { "ci.mrs", "Merge Requests" } }, { "mrs", { "ci.mrs", "Merge Requests" } },
 		{ "containers", { "containers.show", "Containers" } }, { "run", { "run.show", "Run" } }, { "board", { "board.show", "the Bots Board" } },
 		{ "background", { "background.show", "Background" } }, { "inbox", { "inbox.show", "Waiting for You" } }, { "routines", { "routines.show", "Routines" } },
-		{ "team", { "team.show", "Team" } }, { "flows", { "flows.show", "the flow graph" } }, { "hub", { "claude.connectors", "the Claude hub" } }, { "connectors", { "claude.connectors", "Connectors (MCP servers)" } }, { "skills", { "claude.skills", "Skills" } },
+		{ "team", { "team.show", "Team" } }, { "flows", { "flows.show", "the flow graph" } }, { "hub", { "ai.mcp_servers", "the AI hub (MCP Servers)" } }, { "engines", { "ai.engines", "Engines" } }, { "connectors", { "ai.mcp_servers", "MCP Servers (every engine's)" } }, { "mcp_servers", { "ai.mcp_servers", "MCP Servers (every engine's)" } }, { "skills", { "ai.skills", "Skills (every engine's)" } },
 		{ "search", { "search.show", "Search in Files" } }, { "explorer", { "sidebar.explorer", "the File Explorer" } }, { "git", { "git.studio", "Git Studio" } },
 		{ "terminal", { "terminal.toggle", "the terminal" } }, { "sessions", { "claude.sessions", "the AI sessions" } },
 		{ "shortcuts", { "settings.shortcuts", "Keyboard Shortcuts" } } };
@@ -839,11 +990,11 @@ Json EditorBridge::open_view(const Json& params) {
 
 Json EditorBridge::editor_state(const Json& params) {
 	Json out = Json::object();
-	const std::string key = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+	const std::string key = app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
 	if (!key.empty()) {
-		Json session = Json::object({ { "title", app_.claude().session_title(key) }, { "folder", files::generic(app_.claude().session_folder(key)) },
-			{ "is_context", key == app_.claude().context_session() } });
-		if (const auto* st = app_.claude().session_status(key)) session.set("status", st->text);
+		Json session = Json::object({ { "title", app_.sessions().session_title(key) }, { "folder", files::generic(app_.sessions().session_folder(key)) },
+			{ "is_context", key == app_.sessions().context_session() } });
+		if (const auto* st = app_.sessions().session_status(key)) session.set("status", st->text);
 		out.set("session", std::move(session));
 	}
 	Json roots = Json::array();
@@ -867,7 +1018,7 @@ Json EditorBridge::editor_state(const Json& params) {
 		out.set("active_file", std::move(active));
 	}
 	Json places = Json::array();
-	for (const auto& p : app_.claude().working_projects()) {
+	for (const auto& p : app_.sessions().working_projects()) {
 		if (p.root.empty()) continue;
 		places.push(Json::object({ { "path", files::generic(p.root) }, { "branch", p.branch }, { "worktree", p.worktree },
 			{ "changed_files", p.changed }, { "added", p.added }, { "removed", p.removed } }));
@@ -895,38 +1046,38 @@ Json EditorBridge::open_file(const Json& params) {
 }
 
 Json EditorBridge::show_diff(const Json& params) {
-	const std::string key = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
-	if (key.empty()) return text("No Claude session of the editor matches this one.", true);
+	const std::string key = app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+	if (key.empty()) return text("No AI session of the editor matches this one.", true);
 	std::string message;
-	const bool ok = app_.claude().show_session_diff(key, tool_path(params, "path"), tool_path(params, "place"), message);
+	const bool ok = app_.sessions().show_session_diff(key, tool_path(params, "path"), tool_path(params, "place"), message);
 	return text(message, !ok);
 }
 
 Json EditorBridge::mark_for_review(const Json& params) {
-	const std::string key = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
-	if (key.empty()) return text("No Claude session of the editor matches this one: open it in the editor first.", true);
-	std::vector<ClaudeSessions::ReviewMark> marks;
+	const std::string key = app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+	if (key.empty()) return text("No AI session of the editor matches this one: open it in the editor first.", true);
+	std::vector<Sessions::ReviewMark> marks;
 	for (const Json& f : params["files"].items()) {
 		Json one = f.is_object() ? f : Json::object({ { "path", f } });
 		if (params["cwd"].is_string()) one.set("cwd", params["cwd"]);
 		const fs::path path = tool_path(one, "path");
 		if (path.empty()) continue;
-		ClaudeSessions::ReviewMark m;
+		Sessions::ReviewMark m;
 		m.path = files::generic(path);
 		m.note = f["note"].as_string();
 		marks.push_back(std::move(m));
 	}
 	if (marks.empty()) return text("mark_for_review needs files: [{path, note}].", true);
 	const size_t n = marks.size();
-	app_.claude().mark_for_review(key, std::move(marks), params["summary"].as_string());
+	app_.sessions().mark_for_review(key, std::move(marks), params["summary"].as_string());
 	return text(std::format("{} file{} marked for review in the editor (top of the session's AI CHANGES, flagged).", n, n == 1 ? "" : "s"));
 }
 
 Json EditorBridge::add_place(const Json& params) {
-	const std::string key = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
-	if (key.empty()) return text("No Claude session of the editor matches this one.", true);
+	const std::string key = app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+	if (key.empty()) return text("No AI session of the editor matches this one.", true);
 	std::string message;
-	const bool ok = app_.claude().add_session_place(key, tool_path(params, "path"), message);
+	const bool ok = app_.sessions().add_session_place(key, tool_path(params, "path"), message);
 	return text(message, !ok);
 }
 
@@ -959,13 +1110,13 @@ Json EditorBridge::run_action(const std::string& method, const Json& params) {
 }
 
 Json EditorBridge::set_status(const Json& params) {
-	const std::string key = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
-	if (key.empty()) return text("No Claude session of the editor matches this one.", true);
-	ClaudeSessions::AgentStatus status;
+	const std::string key = app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+	if (key.empty()) return text("No AI session of the editor matches this one.", true);
+	Sessions::AgentStatus status;
 	status.text = params["text"].as_string();
 	status.state = params["state"].as_string_or("working");
 	if (status.state != "working" && status.state != "waiting" && status.state != "done" && status.state != "error") status.state = "working";
-	app_.claude().set_session_status(key, status);
+	app_.sessions().set_session_status(key, status);
 	return text("Status shown: " + status.text);
 }
 
@@ -981,7 +1132,7 @@ void EditorBridge::ask(Question question) {
 void EditorBridge::show_next_question() {
 	if (asking_ || questions_.empty()) return;
 	const Question& q = questions_.front();
-	const std::string who = q.session.empty() ? std::string("Claude") : app_.claude().session_title(q.session);
+	const std::string who = q.session.empty() ? std::string("Agent") : app_.sessions().session_title(q.session);
 	std::string options_xml;
 	for (size_t i = 0; i < q.options.size(); ++i) {
 		options_xml += std::format(R"(<Button Name="ask.option.{}" Style="Flat" Slot.HAlign="Left">&#x203A;  {}</Button>)", i, escape_xml(q.options[i]));
@@ -1024,7 +1175,7 @@ void EditorBridge::show_next_question() {
 	Rtext_input_set_committed_callback(answer_input_, [](Rid input, const char*, void*) { Rdialog_close(input, 1); }, nullptr);
 	set_text(Rwidget_find(dialog_, "ask.timer"), std::format("waits {} min", (q.timeout_s + 59) / 60));
 	// the session's tab comes forward: the question is about its work
-	if (!q.session.empty()) app_.claude().open_session(q.session);
+	if (!q.session.empty()) app_.sessions().open_session(q.session);
 	Rwindow_focus(app_.window());
 	Rdialog_open(app_.window(), dialog_, &EditorBridge::on_question_closed, this);
 	Rwidget_focus(answer_input_);

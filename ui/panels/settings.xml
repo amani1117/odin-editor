@@ -164,6 +164,7 @@
 					<Label Slot.VAlign="Center" Width="150">Default engine</Label>
 					<ComboBox Name="set.ai.default" Width="260"/>
 					<Spacer Slot.Fill="1"/>
+					<Button Name="set.ai.setup" Style="Flat" Tooltip="Each engine's MCP servers, agents, skills, what Odin installs into it, the permission mode its sessions start in">Engines…</Button>
 					<Button Name="set.ai.refresh" Style="Flat" Tooltip="Look again: installed, where, its version, logged in">Check Again</Button>
 				</HBox>
 				<Label Class="muted" FontSize="12" Wrap="true">New sessions start on it. AI: New Session… (the + of AI SESSIONS) picks another one for a session; a session keeps its engine, its header's engine menu continues it in another one.</Label>
@@ -195,12 +196,12 @@
 				</HBox>
 			</VBox>
 			</ScrollBox>
-			<!-- 7 Claude Code -->
+			<!-- 7 Sessions (every engine's; [sessions] in editor.toml, the older [claude] read too) -->
 			<ScrollBox>
 			<VBox Slot.Padding="0,0,10,0" Spacing="10">
-				<Label Class="section">CLAUDE CODE</Label>
+				<Label Class="section">SESSIONS</Label>
 				<Checkbox Style="Switch" Name="set.claude.explorer">Show the sessions' places in the explorer</Checkbox>
-				<Checkbox Style="Switch" Name="set.claude.panel">Live Bots panel: sessions running outside this window (the plugin's hooks, every engine)</Checkbox>
+				<Checkbox Style="Switch" Name="set.claude.panel">Live Bots panel: sessions running outside this window (Odin's in other windows, every engine; Claude Code's in a terminal, through its Odin plugin)</Checkbox>
 				<Checkbox Style="Switch" Name="set.claude.awake">Keep the computer awake while a session works (the screen may still sleep)</Checkbox>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="220">Stalled after (minutes, 0 never)</Label>
@@ -218,11 +219,10 @@
 					<Label Name="set.rules.count" Class="dim" FontSize="11" Slot.Fill="1" Slot.VAlign="Center"/>
 					<Button Name="set.rules.remove" Style="Flat">Remove rule</Button>
 				</HBox>
-				<HBox Spacing="8">
-					<Label Name="set.claude.state" Slot.VAlign="Center" Slot.Fill="1">Integration: …</Label>
-					<Button Name="set.claude.install" Style="Flat">Install / Update</Button>
-					<Button Name="set.claude.uninstall" Style="Flat">Uninstall</Button>
-				</HBox>
+				<!-- one line per installed engine (settings_modal.cpp refresh_integration): engine::Setup's integration -->
+				<Label Class="section">ENGINE INTEGRATIONS</Label>
+				<Label Class="muted" FontSize="12" Wrap="true">What Odin installs into each engine (its MCP server; Claude Code: a plugin with hooks, bots and skills). Each engine's Integration section in Engines installs or removes it through the engine's own command line.</Label>
+				<VBox Name="set.integrations" Spacing="4"/>
 			</VBox>
 			</ScrollBox>
 			<!-- 8 Panels -->
@@ -308,7 +308,7 @@
 				<Checkbox Style="Switch" Name="set.privacy.send">Help improve Odin: send crash reports automatically</Checkbox>
 				<Label Name="set.privacy.server" Class="muted" FontSize="12" Wrap="true">—</Label>
 				<Label Class="section" Slot.Padding="0,8,0,0">WHAT IS SENT (ONLY WHEN TURNED ON)</Label>
-				<Label Class="muted" FontSize="12" Wrap="true">What happened (the signal or exception) and the stack; the version, the OS, the CPU architecture and the GPU; the last commands run, panels opened and Claude session events (names only); the last lines of odin.log; an anonymous random install id.</Label>
+				<Label Class="muted" FontSize="12" Wrap="true">What happened (the signal or exception) and the stack; the version, the OS, the CPU architecture and the GPU; the last commands run, panels opened and AI session events (names only); the last lines of odin.log; an anonymous random install id.</Label>
 				<Label Class="muted" FontSize="12" Wrap="true">Never: a prompt, an answer, a file's content, your name, e-mail, host name or IP address, environment variables. Home folder paths are written as ~ and tokens (GitLab, GitHub, Anthropic...) are removed before anything is saved or sent.</Label>
 				<Label Class="section" Slot.Padding="0,8,0,0">ODIN ACCOUNT (ONLY WHEN SIGNED IN)</Label>
 				<Label Class="muted" FontSize="12" Wrap="true">Signed out, nothing is sent. Signed in, the license renewal (every few days) sends a random install id and this computer's device: a one-way SHA-256 hash of the OS's machine id with an Odin salt (never the id itself), the name you give it (Settings › Account), the OS, the CPU type and Odin's version. Odin Cloud keeps a coarse country per device and the full IP address for 7 days at most, against abuse.</Label>

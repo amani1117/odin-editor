@@ -8,8 +8,8 @@ Running, keys, configuration, external panels, architecture and tests. `Mod` is 
 odin-editor [folder] [files...]
 ```
 
-Without arguments the editor starts on its session picker: start a new Claude session (pick a
-folder), resume one, or open a folder without Claude. A folder argument opens it as the
+Without arguments the editor starts on its session picker: start a new AI session (pick a
+folder), resume one, or open a folder without an AI session. A folder argument opens it as the
 workspace; files open as tabs. Folders and files can also be dropped on the window.
 
 ### Remote folders
@@ -27,9 +27,9 @@ The command palette (`Mod+Shift+P`) lists every command with its keys.
 |---|---|
 | `Mod+P`, `Mod+K` | Find file, quick switcher (`:` line, `@` symbol, `>` command) |
 | `Mod+Shift+P` | Command palette |
-| `Mod+Shift+R` | Switch to a Claude session (any project) |
+| `Mod+Shift+R` | Switch to an AI session (any project) |
 | `Mod+Shift+T` | Team |
-| `Mod+Shift+C`, `Mod+Alt+J` | Claude sessions, show the agent tab |
+| `Mod+Shift+C`, `Mod+Alt+J` | AI sessions, show the agent tab |
 | `Mod+Shift+B` | Builds |
 | `Mod+Alt+R`, `Mod+F5` | Run…, run the last target |
 | `Mod+Alt+D` | Containers… (Docker) |
@@ -38,8 +38,9 @@ The command palette (`Mod+Shift+P`) lists every command with its keys.
 | `Mod+Shift+A` | Open tabs |
 | `Mod+,` | Settings |
 | `Mod+N`, `Mod+S`, `Mod+Shift+S`, `Mod+Alt+S` | New, save, save as, save all |
-| `Mod+Alt+P`, `Mod+Shift+K` | Open file, open a folder without Claude |
-| `Mod+W`, `Mod+Q` | Close tab, quit |
+| `Mod+Alt+P`, `Mod+Shift+K` | Open file, open a folder without an AI session |
+| `Mod+W`, `Mod+Q` | Close the sheet / drawer in front (else the tab), quit |
+| `Mod+Alt+E` | Switch the default engine (also a click on the engine in the status bar) |
 | `Mod+F`, `Mod+H`, `F3`, `Shift+F3` | Find, replace, next, previous |
 | `Mod+Shift+F` | Search in files |
 | `Mod+G` | Go to line |
@@ -117,7 +118,8 @@ ligatures = true          # -> != === drawn as one sign (Fira Code)
 base_branches = ["origin/develop", "origin/main", "origin/release/*"]   # what a branch is compared with
 
 [team]
-orchestrator = "auto"     # auto, claude-md (follow your own CLAUDE.md workflow), maestro
+orchestrator = "auto"     # auto, claude-md (follow your own workflow: CLAUDE.md, Kiro steering), maestro
+review_model = "haiku"    # the model that reviews your setup once, on Claude Code only; other engines use their cheapest
 
 [ai]
 engine = "claude"         # or "kiro", or an [ai.engines.<id>] agent: what new sessions run on
@@ -125,6 +127,9 @@ keep_awake = true
 stall_minutes = 10
 auto_resume = true        # a session stopped by a usage limit goes on by itself once it resets
 resume_message = ""       # what it is told then ("" the default message)
+
+[ai.engines.codex]        # one engine's changes (Settings › AI, the Engines window)
+permission_mode = "plan"  # the mode its new sessions start in ("" the engine's default; never bypass)
 
 [routines]
 background = true         # routines keep running after the editor closes (a background service)
@@ -221,7 +226,7 @@ src/
                  files, IPC (Unix socket / named pipe), file watcher
   editor/        Document (a Raven TextEditor), DocumentManager (tabs, panes), keymaps, languages
   workspace/     Workspace (places, async index), Explorer, file looks
-  claude/        sessions, stream-json protocol, chat view, activity, AI CHANGES, Builds,
+  session/       sessions of every engine, stream-json protocol, chat view, activity, AI CHANGES, Builds,
                  attachments, image previews, question dialog
   team/          bots, Claude Code config discovery, Maestro's prompt, mascots, presence
   run/           Run targets (Compose, Go, Spring Boot, [[run]]) and their logs

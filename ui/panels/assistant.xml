@@ -8,7 +8,7 @@
 <VBox Name="as.root" Spacing="0">
 	<HBox Spacing="8" Slot.Padding="16,2,14,8">
 		<Border Class="chip-violet" Padding="8,2" Slot.VAlign="Center">
-			<Label Name="as.engine" Class="t-violet" FontSize="11">Claude Code</Label>
+			<Label Name="as.engine" Class="t-violet" FontSize="11"/>
 		</Border>
 		<Label Name="as.state" Class="muted" FontSize="11" Slot.Fill="1" Slot.VAlign="Center"/>
 		<Button Style="Flat" OnClicked="assistant.new" Tooltip="A new conversation (this one ends)" Slot.VAlign="Center"><Label FontSize="12">New Chat</Label></Button>

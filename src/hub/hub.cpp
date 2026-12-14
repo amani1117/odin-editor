@@ -4,14 +4,14 @@
 #include "app/settings_modal.hpp"
 #include "core/crash.hpp"
 #include "core/brand.hpp"
-#include "claude/skill_use.hpp"
+#include "session/skill_use.hpp"
 
 #include "app/editor_app.hpp"
-#include "claude/agent_protocol.hpp"
-#include "claude/agent_session.hpp"
-#include "claude/agent_view.hpp"
-#include "claude/chat_view.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/agent_protocol.hpp"
+#include "session/agent_session.hpp"
+#include "session/agent_view.hpp"
+#include "session/chat_view.hpp"
+#include "session/sessions.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
 #include "core/process.hpp"
@@ -19,13 +19,17 @@
 #include "core/rich_list.hpp"
 #include "core/toast.hpp"
 #include "routines/routine_center.hpp"
-#include "claude/approvals.hpp"
+#include "session/approvals.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
-#include "claude/approval_rules.hpp"
+#include "session/approval_rules.hpp"
 #include "engine/engine.hpp"
+#include "engine/engine_quick.hpp"
+#include "engine/engine_setup.hpp"
+#include "engine/mcp_all.hpp"
 #include "engine/slash_commands.hpp"
 #include "hub/preview.hpp"
+#include "engine/engines_window.hpp"
 #include "panels/claude_integration.hpp"
 #include "team/claude_config.hpp"
 #include "team/team.hpp"
@@ -102,6 +106,38 @@ RichList::Row header_row(const std::string& key, const std::string& text) {
 
 fs::path personal_agents_dir() { return files::config_dir() / "teammates"; }
 
+// a session view's engine (its record: "" is Claude Code's, from before engines)
+std::string view_engine(session::AgentView& v) { return engine::record_engine(v.session().engine_id()); }
+
+// the editor's skills reach Claude Code with its plugin: "Publish" is offered only when that plugin is in
+// use (Claude Code the default engine, installed, the integration installed). No PATH lookup: the
+// registry's answer is cached
+bool claude_plugin_in_use() {
+	engine::Registry& reg = engine::Registry::get();
+	if (reg.default_id() != "claude") return false;
+	engine::Engine& claude = reg.engine("claude");
+	return claude.id() == "claude" && claude.available() && claude.integration().installed();
+}
+
+// a session of `engine` the editor has open: the one in front when it is that engine's, else the first
+// open one (nullptr none): that engine's MCP actions go through it
+session::AgentView* view_of_engine(session::AgentView* focus, const std::vector<session::AgentView*>& open, const std::string& engine) {
+	if (focus && view_engine(*focus) == engine) return focus;
+	for (session::AgentView* v : open)
+		if (v && view_engine(*v) == engine) return v;
+	return nullptr;
+}
+
+// a command line as typed in a terminal (quoted where it has spaces)
+std::string typed_command(const std::vector<std::string>& argv) {
+	std::string out;
+	for (const std::string& a : argv) {
+		out += out.empty() ? "" : " ";
+		out += a.find_first_of(" \t'\"") == std::string::npos ? a : "'" + a + "'";
+	}
+	return out;
+}
+
 Rid g_window = R_INVALID_ID;
 
 // a confirmation (OK / Cancel); automated runs (EDITOR_FRAMES: tests, screenshots) answer OK
@@ -117,9 +153,9 @@ std::vector<std::pair<std::string, std::string>> plugin_skill_files() {
 	const fs::path dir = Hub::editor_skills_dir();
 	if (!fs::is_directory(dir, error)) return out;
 	std::vector<fs::path> dirs;
-	for (const auto& e : fs::directory_iterator(dir, error)) {
+	for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
 		std::error_code ec;
-		if (e.is_directory(ec)) dirs.push_back(e.path());
+		if (it->is_directory(ec)) dirs.push_back(it->path());
 	}
 	std::sort(dirs.begin(), dirs.end());
 	for (const fs::path& d : dirs) {
@@ -141,9 +177,13 @@ fs::path Hub::editor_skills_dir() { return files::config_dir() / "skills"; }
 void Hub::init() {
 	g_window = app_.window();
 	CommandRegistry& c = app_.commands();
-	c.add("claude.connectors", "Claude: Connectors (MCP servers, their status)...", "", [this] { open(Tab::Connectors); });
-	c.add("claude.skills", "Claude: Skills...", "", [this] { open(Tab::Skills); });
-	c.add("claude.save_skill", "Claude: Save Last Turn as Skill...", "", [this] { save_turn_as_skill(); });
+	// every engine's MCP servers and skills in one view each (the Engines window keeps the per-engine
+	// one); the old ids stay as untitled actions (keybindings.json, buttons)
+	c.add("ai.mcp_servers", "AI: MCP Servers (Connectors)...", "", [this] { open(Tab::Connectors); });
+	c.add("ai.skills", "AI: Skills...", "", [this] { open(Tab::Skills); });
+	c.add("claude.connectors", "", "", [this] { open(Tab::Connectors); });
+	c.add("claude.skills", "", "", [this] { open(Tab::Skills); });
+	c.add("claude.save_skill", "AI: Save Last Turn as Skill...", "", [this] { save_turn_as_skill(); });
 	c.add("team.memory", "Team: Bots' Memory (notes)...", "", [this] { open(Tab::Memory); });
 	c.add("team.packs", "Team: Packs & Templates (export, import, templates)...", "", [this] { open(Tab::Packs); });
 	c.add("team.workspace", "Team: Team Workspace (shared bots, skills, rules, routines)...", "", [this] { open(Tab::Team); });
@@ -165,6 +205,8 @@ void Hub::init() {
 	});
 	// the editor's own skills go to Claude Code with its plugin
 	panels::set_plugin_skills([] { return plugin_skill_files(); });
+	// a session's MCP report noted without its engine: the engine in use
+	hub::set_mcp_default_engine([] { return engine::Registry::get().default_id(); });
 }
 
 bool Hub::build() {
@@ -172,7 +214,7 @@ bool Hub::build() {
 	const Rid find = app_.widget("findwidget");
 	const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
 	if (overlay == R_INVALID_ID) return false;
-	modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Claude", "sparkle", "hub.content");
+	modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "AI", "sparkle", "hub.content");
 	modal_->set_size_policy("hub", 0.82f, 0.82f);
 	root_ = Rwidget_create_from_xml_file(files::generic(app_.ui_dir() / "panels" / "hub.xml").c_str());
 	if (root_ == R_INVALID_ID) return false;
@@ -183,6 +225,7 @@ bool Hub::build() {
 	status_ = Rwidget_find(root_, "hub.status");
 	detail_box_ = Rwidget_find(root_, "hub.detail.box");
 	editor_box_ = Rwidget_find(root_, "hub.editor.box");
+	form_box_ = Rwidget_find(root_, "hub.form.box");
 	const std::pair<const char*, Tab> tabs[] = { { "hub.tab.connectors", Tab::Connectors }, { "hub.tab.skills", Tab::Skills },
 		{ "hub.tab.memory", Tab::Memory }, { "hub.tab.packs", Tab::Packs }, { "hub.tab.kiro", Tab::Kiro }, { "hub.tab.team", Tab::Team } };
 	for (const auto& [name, tab] : tabs) {
@@ -215,12 +258,13 @@ bool Hub::build() {
 		} else if (action == "tick" && exporting_) {
 			if (at < export_agents_.size()) export_agents_[at].second = !export_agents_[at].second;
 			else if (at - export_agents_.size() < export_skills_.size()) export_skills_[at - export_agents_.size()].second = !export_skills_[at - export_agents_.size()].second;
+			else if (const size_t k = at - export_agents_.size() - export_skills_.size(); k < export_targets_.size()) export_targets_[k].second = !export_targets_[k].second;
 			fill();
 		}
 	};
 
-	doc_conv_ = std::make_unique<claude::Conversation>();
-	doc_view_ = std::make_unique<claude::ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
+	doc_conv_ = std::make_unique<session::Conversation>();
+	doc_view_ = std::make_unique<session::ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
 	doc_view_->set_conversation(doc_conv_.get());
 	doc_view_->fold_steps = false;
 	doc_view_->document = true;
@@ -246,19 +290,31 @@ void Hub::open(Tab tab) {
 	if (!build()) return;
 	drafting_ = importing_ = exporting_ = false;
 	mcp_tools_of_.clear();
+	mcp_form_pending_ = false;
+	mcp_loaded_ = engine_skills_loaded_ = false; // read again each time it opens
 	show_tab(tab);
 	modal_->open();
 	// the servers' status now, from the session in front when it runs (a sign-in done in a
 	// terminal meanwhile shows at once)
 	if (tab == Tab::Connectors) {
-		if (claude::AgentView* v = app_.claude().focus_view(); v && v->session().running() && v->session().capabilities().mcp_status) v->session().mcp_refresh();
+		if (session::AgentView* v = app_.sessions().focus_view(); v && v->session().running() && v->session().capabilities().mcp_status)
+			v->session().mcp_refresh();
 	}
 }
 
 bool Hub::open_skill(const std::string& name, const fs::path& dir) {
 	open(Tab::Skills);
 	if (!list_) return false;
-	const hub::SkillFile* s = claude::find_skill(skills_, name, dir.empty() ? std::string() : files::generic(dir));
+	// the skills are read on a worker: selected once they are
+	if (!engine_skills_loaded_) {
+		pending_skill_ = { name, dir };
+		return true;
+	}
+	return select_skill(name, dir);
+}
+
+bool Hub::select_skill(const std::string& name, const fs::path& dir) {
+	const hub::SkillFile* s = session::find_skill(skills_, name, dir.empty() ? std::string() : files::generic(dir));
 	if (!s) {
 		// not listed (a remote session's, a built-in one): the filter says which
 		Rtext_input_set_text(filter_, name.substr(name.find(':') == std::string::npos ? 0 : name.find(':') + 1).c_str());
@@ -278,7 +334,7 @@ bool Hub::open_skill(const std::string& name, const fs::path& dir) {
 void Hub::show_tab(Tab tab) {
 	tab_ = tab;
 	for (const auto& [b, t] : tabs_) set_class(b, "active", t == tab);
-	static const char* titles[] = { "Claude \xC2\xB7 Connectors", "Claude \xC2\xB7 Skills", "Team \xC2\xB7 Memory", "Team \xC2\xB7 Packs & templates",
+	static const char* titles[] = { "MCP Servers", "Skills", "Team \xC2\xB7 Memory", "Team \xC2\xB7 Packs & templates",
 		"Kiro \xC2\xB7 Specs, steering & agents", "Team \xC2\xB7 Team Workspace" };
 	modal_->set_title(titles[static_cast<int>(tab)]);
 	Rtext_input_set_text(filter_, "");
@@ -293,7 +349,7 @@ std::string Hub::filter() const {
 std::vector<fs::path> Hub::project_roots() const {
 	std::vector<fs::path> roots;
 	for (const WorkspaceRoot& r : app_.workspace().roots().list()) roots.push_back(r.path);
-	if (claude::AgentView* v = app_.claude().focus_view()) {
+	if (session::AgentView* v = app_.sessions().focus_view()) {
 		const fs::path& cwd = v->session().cwd();
 		if (!cwd.empty() && std::find(roots.begin(), roots.end(), cwd) == roots.end()) roots.push_back(cwd);
 	}
@@ -301,7 +357,7 @@ std::vector<fs::path> Hub::project_roots() const {
 }
 
 fs::path Hub::project_root() const {
-	if (claude::AgentView* v = app_.claude().focus_view(); v && !v->session().cwd().empty()) return v->session().cwd();
+	if (session::AgentView* v = app_.sessions().focus_view(); v && !v->session().cwd().empty()) return v->session().cwd();
 	return app_.workspace().current_root();
 }
 
@@ -310,6 +366,7 @@ void Hub::set_status(const std::string& text) { set_text(status_, text); }
 void Hub::fill() {
 	if (!list_) return;
 	set_visible(editor_box_, false);
+	set_visible(form_box_, false);
 	set_visible(detail_box_, true);
 	// a skill draft takes the whole width; the list is back otherwise
 	set_visible(Rwidget_find(root_, "hub.list.box"), !(tab_ == Tab::Skills && drafting_));
@@ -376,6 +433,7 @@ void Hub::set_actions(std::vector<Action> item, std::vector<Action> global) {
 void Hub::show_markdown(const std::string& title, const std::string& markdown) {
 	set_text(title_, title);
 	set_visible(editor_box_, false);
+	set_visible(form_box_, false);
 	set_visible(detail_box_, true);
 	doc_view_->set_link_roots(project_roots());
 	doc_conv_->clear();
@@ -392,7 +450,9 @@ void Hub::show_markdown(const std::string& title, const std::string& markdown) {
 void Hub::show_editor(const std::string& title, const std::string& text) {
 	set_text(title_, title);
 	set_visible(detail_box_, false);
+	set_visible(form_box_, false);
 	set_visible(editor_box_, true);
+	if (targets_box_ != R_INVALID_ID) set_visible(targets_box_, drafting_ && tab_ == Tab::Skills);
 	Rtext_editor_set_text(editor_, text.c_str());
 }
 
@@ -401,160 +461,232 @@ std::string Hub::editor_text() const {
 	return t ? t : "";
 }
 
-// ------------------------------------------------------------------ connectors
+// ------------------------------------------------------------------ MCP servers (every engine)
+
+namespace {
+
+std::vector<std::string> words(const std::string& text) {
+	std::vector<std::string> out;
+	std::string w;
+	for (char c : text) {
+		if (c == ' ' || c == '\t' || c == '\n') {
+			if (!w.empty()) out.push_back(std::move(w));
+			w.clear();
+		} else w += c;
+	}
+	if (!w.empty()) out.push_back(std::move(w));
+	return out;
+}
+
+std::string esc_xml(std::string_view text) {
+	std::string out;
+	for (char c : text) {
+		switch (c) {
+		case '&': out += "&amp;"; break;
+		case '<': out += "&lt;"; break;
+		case '>': out += "&gt;"; break;
+		case '"': out += "&quot;"; break;
+		default: out += c;
+		}
+	}
+	return out;
+}
+
+std::string text_of(Rid input) {
+	const char* t = input != R_INVALID_ID ? Rtext_input_get_text(input) : nullptr;
+	std::string s = t ? t : "";
+	const size_t b = s.find_first_not_of(" \t\n");
+	if (b == std::string::npos) return {};
+	return s.substr(b, s.find_last_not_of(" \t\n") - b + 1);
+}
+
+// the engines whose MCP servers are listed: installed (or configured) ones that have any, the default first
+std::vector<std::string> mcp_engine_ids() {
+	engine::Registry& reg = engine::Registry::get();
+	std::vector<std::string> out;
+	auto add = [&](const std::string& id) {
+		if (std::find(out.begin(), out.end(), id) != out.end()) return;
+		for (const auto& e : reg.all()) {
+			if (e->id() != id) continue;
+			const engine::EngineProfile* p = e->profile_of();
+			if (!e->available() && !(p && p->configured)) return;
+			if (engine::setup_of(id)->caps().mcp) out.push_back(id);
+		}
+	};
+	add(reg.default_id());
+	for (const auto& e : reg.all()) add(e->id());
+	return out;
+}
+
+// a Claude Code server as the hub's model has it (the `claude mcp` commands, the bots naming its tools)
+hub::McpServer claude_server(const engine::McpEntry& e) {
+	hub::McpServer s;
+	s.name = e.name;
+	s.scope = e.scope;
+	s.transport = e.transport;
+	s.target = e.target;
+	s.source = e.source;
+	s.project = e.project;
+	s.disabled = !e.enabled;
+	s.needs_approval = e.status == "pending approval";
+	s.env_keys = e.env_keys;
+	if (e.scope == "plugin" && e.name.starts_with("plugin:")) {
+		const size_t a = e.name.find(':'), b = e.name.find(':', a + 1);
+		if (b != std::string::npos) s.plugin = e.name.substr(a + 1, b - a - 1);
+	}
+	return s;
+}
+
+} // namespace
+
+void Hub::load_mcp() {
+	if (mcp_loading_) return;
+	mcp_loading_ = true;
+	const unsigned generation = ++mcp_generation_;
+	std::vector<std::pair<std::shared_ptr<const engine::Setup>, std::string>> setups;
+	for (const std::string& id : mcp_engine_ids()) setups.emplace_back(engine::setup_of(id), engine::Registry::get().short_name(id));
+	const engine::SetupContext ctx = app_.engines().context();
+	run_async_slow([this, alive = std::weak_ptr<bool>(alive_), setups, ctx, generation] {
+		std::vector<engine::EngineMcpList> lists;
+		for (const auto& [setup, name] : setups) lists.push_back(engine::read_engine_mcp(*setup, name, ctx));
+		post_ui([this, alive, lists = std::move(lists), generation]() mutable {
+			const auto a = alive.lock();
+			if (!a || !*a || generation != mcp_generation_) return;
+			mcp_loading_ = false;
+			mcp_loaded_ = true;
+			mcp_lists_ = std::move(lists);
+			// the Add… form open meanwhile stays (its engines are the ones read when it opened)
+			const bool form_open = form_box_ != R_INVALID_ID && Rwidget_get_visibility(form_box_) == R_VISIBLE;
+			if (modal_ && modal_->visible() && tab_ == Tab::Connectors && !drafting_ && !form_open) {
+				fill();
+				if (mcp_form_pending_) show_mcp_form();
+			}
+		});
+	});
+}
 
 void Hub::fill_connectors() {
-	const fs::path home = files::home();
-	servers_ = hub::mcp_servers(team::claude_dir(home), team::claude_json(home), project_roots());
-	// Kiro's servers too (read only, like the rest)
-	for (const engine::kiro::McpEntry& k : engine::kiro::mcp_servers(engine::kiro::kiro_dir(home), project_roots())) {
-		hub::McpServer m;
-		m.name = k.name;
-		m.scope = k.scope;
-		m.transport = k.transport;
-		m.target = k.target;
-		m.source = k.source;
-		m.project = k.project;
-		m.disabled = k.disabled;
-		m.env_keys = k.env_keys;
-		servers_.push_back(std::move(m));
+	if (!mcp_loaded_) load_mcp();
+	// the servers an engine's session reported that no file declares (claude.ai connectors, --mcp-config,
+	// a remote's): listed too, under what the session said
+	std::vector<engine::EngineMcpList> lists = mcp_lists_;
+	std::map<std::string, std::map<std::string, hub::McpLive>> live; // engine -> its sessions' reports
+	for (engine::EngineMcpList& l : lists) {
+		const auto& of = live[l.engine] = hub::mcp_live(l.engine);
+		for (const auto& [name, rep] : of) {
+			const bool known = std::any_of(l.servers.begin(), l.servers.end(), [&](const engine::McpEntry& e) { return e.name == name; });
+			if (known || name == "odin" || name == "odin-assistant") continue;
+			engine::McpEntry e;
+			e.name = name;
+			e.scope = "session";
+			e.transport = rep.transport.empty() ? std::string("?") : rep.transport;
+			e.target = rep.scope.empty() ? std::string("reported by a session") : "reported by a session \xC2\xB7 " + rep.scope;
+			e.removable = false;
+			e.status = rep.status;
+			l.servers.push_back(std::move(e));
+		}
 	}
-	const auto live = hub::mcp_live();
-	// the servers a session reported that no file here declares (claude.ai connectors, --mcp-config, a
-	// remote's): listed too, under what the session said
-	for (const auto& [name, l] : live) {
-		const bool known = std::any_of(servers_.begin(), servers_.end(), [&](const hub::McpServer& s) { return s.name == name; });
-		if (known || name == "odin" || name == "odin-assistant") continue;
-		hub::McpServer m;
-		m.name = name;
-		m.scope = "session";
-		m.transport = l.transport.empty() ? std::string("?") : l.transport;
-		m.target = l.scope.empty() ? std::string("reported by a session") : "reported by a session \xC2\xB7 " + l.scope;
-		servers_.push_back(std::move(m));
-	}
+	mcp_rows_ = engine::merge_mcp(lists);
 	const std::string q = filter();
 	std::vector<RichList::Row> rows;
 	shown_.clear();
-	std::string scope;
-	size_t connected = 0, problems = 0;
-	static const std::map<std::string, std::string> scope_titles = { { "user", "YOUR SERVERS (~/.claude.json)" },
-		{ "local", "THIS PROJECT, ONLY YOU (~/.claude.json)" }, { "project", "THE PROJECT'S (.mcp.json, shared)" }, { "plugin", "FROM PLUGINS" },
-		{ "session", "REPORTED BY THE SESSIONS (claude.ai connectors, command line)" },
-		{ "kiro", "KIRO (~/.kiro/settings/mcp.json)" }, { "kiro project", "KIRO, THE PROJECT'S (.kiro/settings/mcp.json)" } };
-	for (size_t i = 0; i < servers_.size(); ++i) {
-		const hub::McpServer& s = servers_[i];
-		const auto it = live.find(s.name);
-		const std::string status = it != live.end() ? it->second.status : std::string();
-		if (status == "connected") ++connected;
-		else if (status == "failed" || status == "needs-auth") ++problems;
-		if (!matches(q, { s.name, s.target, s.scope, status })) continue;
-		if (s.scope != scope) {
-			scope = s.scope;
-			rows.push_back(header_row("h-" + scope, scope_titles.count(scope) ? scope_titles.at(scope) : scope));
-			shown_.push_back(kHeader);
+	size_t problems = 0;
+	for (size_t i = 0; i < mcp_rows_.size(); ++i) {
+		const engine::McpRow& row = mcp_rows_[i];
+		// what the engines' sessions said of it (the worst of them)
+		std::string status;
+		for (const engine::McpOn& on : row.on) {
+			const auto& of = live[on.engine];
+			const auto it = of.find(row.name);
+			const std::string& st = it != of.end() ? it->second.status : on.entry.status;
+			if (st == "failed" || (st == "needs-auth" && status != "failed") || status.empty()) status = st;
 		}
+		if (status == "failed" || status == "needs-auth") ++problems;
+		if (!engine::mcp_row_matches(row, q)) continue;
 		RichList::Row r;
-		r.key = s.scope + ":" + s.name + ":" + files::generic(s.project);
-		RichList::Seg dot = seg("", RichList::Tone::Faint);
-		dot.dot = true;
-		if (status == "connected") dot.tone = RichList::Tone::Success;
-		else if (status == "failed") dot.tone = RichList::Tone::Danger;
-		else if (status == "needs-auth" || status == "pending") dot.tone = RichList::Tone::Warning;
-		dot.tip = status.empty() ? "No running session reported it yet" : engine::slash::status_label(status);
-		r.line1.push_back(dot);
-		RichList::Seg name = seg(s.plugin.empty() ? s.name : s.name.substr(s.name.rfind(':') + 1));
+		r.key = "mcp:" + row.name;
+		RichList::Seg name = seg(row.name.starts_with("plugin:") ? row.name.substr(row.name.rfind(':') + 1) : row.name);
 		name.bold = true;
 		name.fill = true;
 		r.line1.push_back(name);
-		if (status == "disabled" || (s.disabled && status.empty())) r.line1.push_back(chip("off", RichList::Tone::Dim));
-		else if (s.needs_approval && status.empty()) r.line1.push_back(chip("needs approval", RichList::Tone::Warning));
-		else if (status == "needs-auth") r.line1.push_back(chip("needs sign-in", RichList::Tone::Warning));
+		// the engines that have it, as badges (the default engine's in the accent color)
+		for (const std::string& e : row.engines()) {
+			const auto on = std::find_if(row.on.begin(), row.on.end(), [&](const engine::McpOn& o) { return o.engine == e; });
+			r.line1.push_back(chip(on != row.on.end() ? on->name : e, e == engine::Registry::get().default_id() ? RichList::Tone::Accent : RichList::Tone::Dim));
+		}
+		if (row.odin()) r.line1.push_back(chip("Odin", RichList::Tone::Info));
+		if (status == "needs-auth") r.line1.push_back(chip("needs sign-in", RichList::Tone::Warning));
 		else if (status == "failed") r.line1.push_back(chip("failed", RichList::Tone::Danger));
-		else if (status == "pending") r.line1.push_back(chip("connecting", RichList::Tone::Warning));
-		else if (it != live.end() && it->second.tools > 0) r.line1.push_back(chip(std::format("{} tools", it->second.tools), RichList::Tone::SuccessDim));
-		else if (status == "connected") r.line1.push_back(chip("connected", RichList::Tone::SuccessDim));
-		r.line2.push_back(seg(s.transport, RichList::Tone::Accent));
-		RichList::Seg target = seg(s.plugin.empty() ? s.target : s.plugin + " \xC2\xB7 " + s.target, RichList::Tone::Dim);
+		else if (std::all_of(row.on.begin(), row.on.end(), [](const engine::McpOn& o) { return !o.entry.enabled; })) r.line1.push_back(chip("off", RichList::Tone::Dim));
+		RichList::Seg target = seg(row.first().transport + " \xC2\xB7 " + row.first().target, RichList::Tone::Dim);
 		target.fill = true;
 		r.line2.push_back(target);
-		if (s.scope == "local" || s.scope == "project" || s.scope == "kiro project") r.line2.push_back(chip(s.project.filename().string(), RichList::Tone::Faint));
 		rows.push_back(std::move(r));
 		shown_.push_back(i);
 	}
-	list_->set_empty_text(servers_.empty() ? "No MCP server in your Claude Code yet (claude mcp add …)." : "Nothing matches the filter.");
+	list_->set_empty_text(mcp_loading_ && mcp_rows_.empty() ? "Reading every engine's MCP servers\xE2\x80\xA6"
+						  : mcp_rows_.empty()			  ? "No MCP server in any engine yet."
+														  : "Nothing matches the filter.");
 	const int keep = list_->selected();
 	list_->set_rows(std::move(rows));
-	claude::AgentView* v = app_.claude().focus_view();
-	const bool live_session = v && v->session().running() && v->session().capabilities().mcp_status;
-	set_status(std::format("{} server{} \xC2\xB7 {} connected{} \xC2\xB7 {}", servers_.size(), servers_.size() == 1 ? "" : "s", connected,
-		problems ? std::format(" \xC2\xB7 {} need you", problems) : std::string(),
-		live_session ? "live from the session in front" : "status from the sessions the editor ran"));
+	std::string unread;
+	for (const engine::EngineMcpList& l : mcp_lists_)
+		if (!l.error.empty()) unread += (unread.empty() ? "" : ", ") + l.name;
+	set_status(std::format("{} server{} \xC2\xB7 {} engine{}{}{}", mcp_rows_.size(), mcp_rows_.size() == 1 ? "" : "s", mcp_lists_.size(), mcp_lists_.size() == 1 ? "" : "s",
+		problems ? std::format(" \xC2\xB7 {} need{} you", problems, problems == 1 ? "s" : "") : std::string(),
+		unread.empty() ? std::string() : " \xC2\xB7 could not read " + unread));
 	global_actions_.clear();
-	if (v) global_actions_.push_back({ "Refresh status", "Ask the session in front for every server's status now (it starts the session when it is not running)",
-		[this] {
-			if (claude::AgentView* f = app_.claude().focus_view()) f->session().mcp_refresh();
-		} });
-	global_actions_.push_back({ "Check all in a terminal", "claude mcp list: every server's health, as Claude Code sees it", [this] { open_terminal("MCP servers", "claude mcp list"); } });
-	global_actions_.push_back({ "Add a server\xE2\x80\xA6", "A terminal with `claude mcp add` typed: finish the command", [this] {
-		 open_terminal("Add MCP server", "claude mcp add --scope user ");
+	global_actions_.push_back({ "Add\xE2\x80\xA6", "A server in the engines you pick (through each engine's own CLI)", [this] { show_mcp_form(); }, true });
+	global_actions_.push_back({ "Engines\xE2\x80\xA6", "Each engine's own setup: its servers, skills, integration", [this] {
+		 modal_->close();
+		 app_.engines().open();
 	 } });
-	if (keep >= 0 && static_cast<size_t>(keep) < shown_.size() && shown_[static_cast<size_t>(keep)] != kHeader) list_->select(keep);
-	if (list_->selected() < 0) {
-		for (size_t r = 0; r < shown_.size(); ++r)
-			if (shown_[r] != kHeader) {
-				list_->select(static_cast<int>(r));
-				break;
-			}
-	}
+	// the session in front, when its engine reports its servers' status
+	if (session::AgentView* v = app_.sessions().focus_view(); v && v->session().capabilities().mcp_status)
+		global_actions_.push_back({ "Refresh status", "Ask the " + engine::Registry::get().short_name(view_engine(*v)) + " session in front for every server's status now", [this] {
+			if (session::AgentView* f = app_.sessions().focus_view(); f && f->session().capabilities().mcp_status) f->session().mcp_refresh();
+		} });
+	if (keep >= 0 && static_cast<size_t>(keep) < shown_.size()) list_->select(keep);
+	if (list_->selected() < 0 && !shown_.empty()) list_->select(0);
 	select_changed();
 	if (shown_.empty()) {
 		set_actions({}, global_actions_);
-		show_markdown("Connectors",
-			"The MCP servers of your Claude Code show here: the ones in `~/.claude.json`, the projects' `.mcp.json` and the plugins'. "
-			"The editor only reads them; add or remove one with `claude mcp`.");
+		show_markdown("MCP Servers",
+			std::string(mcp_rows_.empty() && !mcp_loading_ ? "**No MCP server in any engine yet.** Add\xE2\x80\xA6 puts one in the engines you pick.\n\n" : "") +
+			"Every MCP server of every installed engine shows here, once per server, with the engines that have it: Claude Code, Codex, "
+			"Antigravity, Kiro, OpenCode, Gemini CLI.\n\n**Add\xE2\x80\xA6** puts a server in the engines you pick and **Remove** takes it out of "
+			"one, through each engine's own command line (`claude mcp`, `codex mcp`, `agy mcp`, `kiro-cli mcp`). An engine without one "
+			"(OpenCode) is read only. The editor never edits another tool's files.");
 	}
 }
 
 void Hub::mcp_changed() {
-	if (!modal_ || !modal_->visible() || tab_ != Tab::Connectors || drafting_) return;
+	if (!modal_ || !modal_->visible() || tab_ != Tab::Connectors || drafting_ || (form_box_ != R_INVALID_ID && Rwidget_get_visibility(form_box_) == R_VISIBLE)) return;
 	fill();
 }
 
-void Hub::mcp_detail(size_t index) {
-	if (index >= servers_.size()) return;
-	const hub::McpServer s = servers_[index];
-	const auto live = hub::mcp_live();
+void Hub::mcp_live_extras(const engine::McpOn& on, std::string& md, std::vector<Action>& first, std::vector<Action>& last, size_t index) {
+	const hub::McpServer s = claude_server(on.entry);
+	const std::string eng = on.engine;
+	const bool claude = eng == "claude";
+	const std::string who = engine::Registry::get().short_name(eng);
+	const auto live = hub::mcp_live(eng);
 	const auto it = live.find(s.name);
 	const std::string status = it != live.end() ? it->second.status : std::string();
-	claude::AgentView* view = app_.claude().focus_view();
-	// what the session in front can do (its engine's capabilities; before it runs: Claude Code's)
+	// a session of this engine the editor has open (the one in front when it is one): its servers' actions go through it
+	session::AgentView* view = view_of_engine(app_.sessions().focus_view(), app_.sessions().open_views(), eng);
+	// what that session can do (before it runs: what a new one of the engine says)
 	engine::Capabilities caps;
-	if (view) caps = view->session().running() ? view->session().capabilities() : engine::Registry::get().engine(view->session().engine_id()).new_session()->capabilities();
-	if (mcp_tools_of_ == s.name && it != live.end()) {
-		std::string md = "| Tool |\n| --- |\n";
-		for (const std::string& t : it->second.tool_names) md += "| `" + md_escape(t) + "` |\n";
-		if (it->second.tool_names.empty()) md = it->second.tools > 0 ? std::format("{} tools (their names were not reported).\n", it->second.tools) : "No tools reported.\n";
-		show_markdown(s.name + " \xC2\xB7 tools", md);
-		set_actions({ { "Back", "The server's details", [this, index] { mcp_tools_of_.clear(); mcp_detail(index); } } }, global_actions_);
-		return;
+	if (view) {
+		if (view->session().running()) caps = view->session().capabilities();
+		else if (auto probe = engine::Registry::get().engine(eng).new_session()) caps = probe->capabilities();
 	}
-	mcp_tools_of_.clear();
-	std::string md = "| Server | " + md_escape(s.name) + " |\n| --- | --- |\n";
-	md += "| Scope | " + s.scope + (s.plugin.empty() ? "" : " (plugin " + s.plugin + ")") + " |\n";
-	md += "| Transport | " + s.transport + " |\n";
-	if (s.scope != "session") {
-		md += "| Runs | `" + md_escape(s.target) + "` |\n";
-		md += "| Declared in | `" + files::generic(s.source) + "` |\n";
-	}
-	if (!s.project.empty()) md += "| Project | `" + files::generic(s.project) + "` |\n";
-	if (!s.env_keys.empty()) {
-		std::string keys;
-		for (const auto& k : s.env_keys) keys += (keys.empty() ? "" : ", ") + ("`" + k + "`");
-		md += "| Environment | " + keys + " (values not shown) |\n";
-	}
+	const engine::Engine& engine_of = engine::Registry::get().engine(eng);
+	const std::vector<std::string> login = engine_of.mcp_login_command(s.name);
 	if (it != live.end())
 		md += std::format("| Status | **{}** \xC2\xB7 {} tool{} \xC2\xB7 {} |\n", engine::slash::status_label(status), it->second.tools, it->second.tools == 1 ? "" : "s", ago(it->second.when));
-	else md += "| Status | no session the editor ran reported it yet |\n";
+	else if (!on.entry.status.empty()) md += "| Status | " + md_escape(on.entry.status) + " |\n";
+	else md += "| Status | no " + md_escape(who) + " session the editor ran reported it yet |\n";
 	if (it != live.end() && !it->second.error.empty()) md += "| Error | " + md_escape(it->second.error) + " |\n";
 	const auto users = hub::teammates_using(s, app_.team().members());
 	if (!users.empty()) {
@@ -563,57 +695,269 @@ void Hub::mcp_detail(size_t index) {
 		md += "| Bots naming its tools | " + names + " |\n";
 	}
 	md += "\n";
-	if (s.scope.starts_with("kiro")) {
-		md += "Kiro's server: Kiro reads `" + files::generic(s.source) + "` itself. Change it there (or with `kiro-cli mcp`); the editor only reads it.\n";
-		show_markdown(s.name, md);
-		std::vector<Action> item;
-		item.push_back({ "Open file", "The file it is declared in", [this, s] { app_.docs().open(s.source); modal_->close(); } });
-		set_actions(std::move(item), global_actions_);
-		return;
-	}
-	if (s.disabled && status.empty()) md += "> Turned off for this project (disabledMcpjsonServers).\n\n";
-	if (s.needs_approval && status.empty()) md += "> Claude Code asks to approve the project's servers the first time it runs there (or `enableAllProjectMcpServers`).\n\n";
+	if (claude && s.needs_approval && status.empty()) md += "> Claude Code asks to approve the project's servers the first time it runs there (or `enableAllProjectMcpServers`).\n\n";
 	if (status == "needs-auth") {
-		md += caps.mcp_auth ? "> **It needs you to sign in.** *Authenticate* opens its sign-in page in your browser; the session reconnects it once you are done. "
-							  "The token is Claude Code's: every session (and `claude` in a terminal) uses it.\n\n"
-							: "> **It needs you to sign in.** *Sign in in a terminal* runs `claude mcp login` there; the session in front reconnects it once you are done.\n\n";
+		if (caps.mcp_auth) md += "> **It needs you to sign in.** *Authenticate* opens its sign-in page in your browser; the session reconnects it once you are done.\n\n";
+		else if (!login.empty()) md += "> **It needs you to sign in.** *Sign in in a terminal* runs `" + md_escape(typed_command(login)) + "` there; the open " + md_escape(who) + " session reconnects it once you are done.\n\n";
+		else md += "> **It needs you to sign in.** *Sign in in a terminal* opens " + md_escape(who) + " there: sign in to the server from its MCP list (/mcp).\n\n";
 	}
-	if (status == "failed") md += "> **It failed to connect.** *Reconnect* tries again; *Logs* runs `claude mcp get` in a terminal (its command and the error).\n\n";
-	if (status == "disabled") md += "> **Turned off.** *Enable* turns it on again (Claude Code keeps the choice for this project).\n\n";
-	if (s.scope != "session")
-		md += "Commands (the editor does not change your setup files; run them yourself):\n\n```sh\n" + hub::mcp_get_command(s) + "\n" + hub::mcp_remove_command(s) + "\n```\n";
-	else md += "A session reported it; no file here declares it (a claude.ai connector, a server given on the command line, a remote's).\n";
-	show_markdown(s.name, md);
-	std::vector<Action> item;
-	auto act = [this](std::function<void(claude::AgentView&)> fn) {
-		return [this, fn] {
-			if (claude::AgentView* v = app_.claude().focus_view()) fn(*v);
-			else app_.status("Open a session first: the actions go through it.");
+	if (status == "failed")
+		md += std::string("> **It failed to connect.** ") + (view && caps.mcp_reconnect ? "*Reconnect* tries again" : "Start a new " + md_escape(who) + " session to try again") +
+			(claude ? "; *Logs* runs `claude mcp get` in a terminal (its command and the error)" : "") + ".\n\n";
+	if (s.scope == "session") md += "A " + md_escape(who) + " session reported it; no file here declares it (a connector of the account, a server given on the command line, a remote's).\n\n";
+	auto act = [this, eng, who](std::function<void(session::AgentView&)> fn) {
+		return [this, eng, who, fn] {
+			if (session::AgentView* v = view_of_engine(app_.sessions().focus_view(), app_.sessions().open_views(), eng)) fn(*v);
+			else app_.status("No " + who + " session is open: open one first (these actions go through it).");
 		};
 	};
 	const std::string name = s.name;
-	const bool remote_server = s.transport != "stdio";
 	if (view && status == "needs-auth" && caps.mcp_auth)
-		item.push_back({ "Authenticate", "Its sign-in page in your browser; the session reconnects it once you are done", act([name](claude::AgentView& v) { v.mcp_authenticate(name); }), true });
-	if (view && (status == "needs-auth" || (status.empty() && remote_server)))
-		item.push_back({ "Sign in in a terminal", "claude mcp login in a terminal; the session in front reconnects it after", act([name](claude::AgentView& v) { v.mcp_login_in_terminal(name); }), status == "needs-auth" && !caps.mcp_auth });
-	if (view && caps.mcp_reconnect && status != "disabled")
-		item.push_back({ "Reconnect", "Connect it again in the session in front (after a sign-in elsewhere, a server restarted)", act([name](claude::AgentView& v) { v.mcp_reconnect(name); }), status == "failed" });
-	if (view && caps.mcp_toggle && !status.empty()) {
-		if (status == "disabled") item.push_back({ "Enable", "Turn it on (Claude Code keeps it for this project)", act([name](claude::AgentView& v) { v.mcp_toggle(name, true); }), true });
-		else item.push_back({ "Disable", "Turn it off (Claude Code keeps it off for this project)", act([name](claude::AgentView& v) { v.mcp_toggle(name, false); }) });
+		first.push_back({ "Authenticate", "Its sign-in page in your browser; the session reconnects it once you are done", act([name](session::AgentView& v) { v.mcp_authenticate(name); }), true });
+	else if (view && (status == "needs-auth" || (claude && status.empty() && s.transport != "stdio" && s.transport != "?")))
+		first.push_back({ "Sign In\xE2\x80\xA6", (login.empty() ? who : typed_command(login)) + " in a terminal; the open " + who + " session reconnects it after",
+			act([name](session::AgentView& v) { v.mcp_login_in_terminal(name); }), status == "needs-auth" });
+	else if (!view && status == "needs-auth") {
+		const std::vector<std::string> argv = login.empty() ? engine_of.login_command() : login;
+		if (!argv.empty())
+			first.push_back({ "Log In\xE2\x80\xA6", login.empty() ? who + " in a terminal: sign in to the server from its MCP list (/mcp)" : typed_command(login) + " in a terminal",
+				[this, argv, who, generic = login.empty()] { open_terminal(who + (generic ? " /mcp" : " MCP sign-in"), typed_command(argv), generic ? who : std::string()); }, true });
 	}
+	if (view && caps.mcp_reconnect && status == "failed")
+		first.push_back({ "Reconnect", "Connect it again in the open " + who + " session", act([name](session::AgentView& v) { v.mcp_reconnect(name); }), true });
+	if (view && caps.mcp_toggle && status == "disabled")
+		first.push_back({ "Enable", "Turn it on (" + who + " keeps it for this project)", act([name](session::AgentView& v) { v.mcp_toggle(name, true); }) });
 	if (it != live.end() && (it->second.tools > 0 || !it->second.tool_names.empty()))
-		item.push_back({ "View tools", "The tools it gives the session", [this, index, name] { mcp_tools_of_ = name; mcp_detail(index); } });
-	if (s.scope != "session") {
-		item.push_back({ "Logs", "claude mcp get in a terminal: its command, its health, the error", [this, s] { open_terminal("MCP " + s.name, hub::mcp_get_command(s)); } });
-		item.push_back({ "Open file", "The file it is declared in", [this, s] { app_.docs().open(s.source); modal_->close(); } });
+		last.push_back({ "View Tools", "The tools it gives " + who + "'s sessions", [this, index, name, eng] { mcp_tools_of_ = name; mcp_tools_engine_ = eng; mcp_detail(index); } });
+	// `claude mcp get`: Claude Code's only (the other CLIs have no such report)
+	if (claude && s.scope != "session")
+		last.push_back({ "Logs", "claude mcp get in a terminal: its command, its health, the error", [this, s] { open_terminal("MCP " + s.name, hub::mcp_get_command(s)); } });
+}
+
+void Hub::mcp_detail(size_t index) {
+	if (index >= mcp_rows_.size()) return;
+	const engine::McpRow row = mcp_rows_[index];
+	if (!mcp_tools_of_.empty() && mcp_tools_of_ == row.name) {
+		const auto live = hub::mcp_live(mcp_tools_engine_);
+		const auto it = live.find(row.name);
+		std::string md = "| Tool |\n| --- |\n";
+		if (it == live.end() || it->second.tool_names.empty())
+			md = it != live.end() && it->second.tools > 0 ? std::format("{} tools (their names were not reported).\n", it->second.tools) : "No tools reported.\n";
+		else
+			for (const std::string& t : it->second.tool_names) md += "| `" + md_escape(t) + "` |\n";
+		show_markdown(row.name + " \xC2\xB7 tools", md);
+		set_actions({ { "Back", "The server's details", [this, index] { mcp_tools_of_.clear(); mcp_detail(index); } } }, global_actions_);
+		return;
 	}
-	if (!view && status == "needs-auth") item.push_back({ "Log in", "Claude Code with /mcp in a terminal: authenticate the server", [this] { open_terminal("Claude /mcp", "claude"); }, true });
+	mcp_tools_of_.clear();
+	std::string engines;
+	for (const std::string& e : row.engines()) {
+		const auto on = std::find_if(row.on.begin(), row.on.end(), [&](const engine::McpOn& o) { return o.engine == e; });
+		engines += (engines.empty() ? "" : " \xC2\xB7 ") + (on != row.on.end() ? on->name : e);
+	}
+	std::string md = "| Server | " + md_escape(row.name) + " |\n| --- | --- |\n| Engines | " + engines + " |\n";
+	if (row.odin()) md += "| | the editor's own MCP server (each engine's integration installs it) |\n";
+	md += "\n";
+	std::vector<Action> first, removes, last;
+	const engine::McpOn* file_of = nullptr;
+	std::set<std::string> live_done; // an engine's live part once (a server in two of its scopes)
+	for (const engine::McpOn& on : row.on) {
+		const engine::McpEntry& e = on.entry;
+		md += "### " + md_escape(on.name) + (e.scope.empty() ? std::string() : " \xC2\xB7 " + md_escape(e.scope)) + "\n\n";
+		md += "| Transport | " + md_escape(e.transport) + " |\n| --- | --- |\n";
+		if (e.scope != "session") md += "| Runs | `" + md_escape(e.target) + "` |\n";
+		md += "| Declared in | " + (e.source.empty() ? std::string("listed by its CLI") : "`" + files::generic(e.source) + "`") + " |\n";
+		if (!e.project.empty()) md += "| Project | `" + files::generic(e.project) + "` |\n";
+		if (!e.env_keys.empty()) {
+			std::string keys;
+			for (const auto& k : e.env_keys) keys += (keys.empty() ? "" : ", ") + ("`" + k + "`");
+			md += "| Environment | " + keys + " (values not shown) |\n";
+		}
+		if (!e.enabled) md += "| | turned off |\n";
+		if (live_done.insert(on.engine).second) mcp_live_extras(on, md, first, last, index);
+		else md += "\n";
+		if (!on.can_write) md += "> " + md_escape(on.name) + " is read only here: change it with " + md_escape(on.name) + " itself.\n\n";
+		if (on.can_write && e.removable && !e.odin) {
+			const engine::McpOn copy = on;
+			removes.push_back({ "Remove from " + on.name + (row.on.size() > row.engines().size() ? " (" + e.scope + ")" : std::string()) + "\xE2\x80\xA6",
+				"Take it out of " + on.name + " through its own CLI (asks first)", [this, copy] { remove_mcp(copy); } });
+		}
+		if (!file_of && !e.source.empty()) file_of = &on;
+	}
+	show_markdown(row.name, md);
+	std::vector<Action> item = first;
+	item.insert(item.end(), removes.begin(), removes.end());
+	if (file_of) {
+		const fs::path source = file_of->entry.source;
+		item.push_back({ "Open File", "The file it is declared in (" + file_of->name + ")", [this, source] {
+			app_.docs().open(source);
+			modal_->close();
+		} });
+	}
+	item.insert(item.end(), last.begin(), last.end());
+	if (item.size() > item_buttons_.size()) item.resize(item_buttons_.size());
 	set_actions(std::move(item), global_actions_);
 }
 
-void Hub::open_terminal(const std::string& title, const std::string& typed) {
+void Hub::show_mcp_form() {
+	if (form_box_ == R_INVALID_ID) return;
+	if (!mcp_loaded_) { // its engines are the ones read: opened once they are
+		mcp_form_pending_ = true;
+		set_status("Reading every engine's MCP servers\xE2\x80\xA6");
+		return;
+	}
+	mcp_form_pending_ = false;
+	set_text(title_, "Add an MCP server");
+	set_visible(detail_box_, false);
+	set_visible(editor_box_, false);
+	Rwidget_clear_children(form_box_);
+	f_engines_.clear();
+	const std::string def = engine::Registry::get().default_id();
+	std::string boxes, read_only;
+	for (const engine::EngineMcpList& l : mcp_lists_) {
+		if (!l.can_write) {
+			read_only += (read_only.empty() ? "" : ", ") + l.name;
+			continue;
+		}
+		boxes += std::format("<Checkbox Name=\"f.e.{}\">{}</Checkbox>", esc_xml(l.engine), esc_xml(l.name));
+	}
+	const std::string xml = std::string("<Border Class=\"card\" Padding=\"12,10,12,10\"><VBox Spacing=\"8\">") +
+		"<HBox Spacing=\"8\"><Label Width=\"130\" Slot.VAlign=\"Center\">Name</Label><TextInput Name=\"f.name\" Placeholder=\"github\" Slot.Fill=\"1\"/></HBox>"
+		"<HBox Spacing=\"8\"><Label Width=\"130\" Slot.VAlign=\"Center\">Command or URL</Label><TextInput Name=\"f.command\" Placeholder=\"npx  \xC2\xB7  https://mcp.example.com/mcp\" Slot.Fill=\"1\"/></HBox>"
+		"<HBox Spacing=\"8\"><Label Width=\"130\" Slot.VAlign=\"Center\">Arguments</Label><TextInput Name=\"f.args\" Placeholder=\"-y @modelcontextprotocol/server-github\" Slot.Fill=\"1\"/></HBox>"
+		"<HBox Spacing=\"8\"><Label Width=\"130\" Slot.VAlign=\"Center\">Environment</Label><TextInput Name=\"f.env\" Placeholder=\"KEY=value KEY2=value\" Slot.Fill=\"1\"/></HBox>"
+		"<HBox Spacing=\"8\"><Label Width=\"130\" Slot.VAlign=\"Center\">Available in</Label><ComboBox Name=\"f.where\" Width=\"240\"/></HBox>"
+		"<HBox Spacing=\"8\"><Label Width=\"130\" Slot.VAlign=\"Top\">Engines</Label><VBox Spacing=\"4\" Slot.Fill=\"1\">" +
+		(boxes.empty() ? std::string("<Label Class=\"dim\" Wrap=\"true\">No installed engine can add a server through its CLI.</Label>") : boxes) +
+		(read_only.empty() ? std::string() : "<Label Class=\"dim\" FontSize=\"11\" Wrap=\"true\">Read only here (no CLI to add one): " + esc_xml(read_only) + "</Label>") +
+		"</VBox></HBox>"
+		"<Label Name=\"f.error\" Class=\"t-red\" FontSize=\"12\" Wrap=\"true\"/>"
+		"<HBox Spacing=\"8\"><Spacer Slot.Fill=\"1\"/><Button Name=\"f.cancel\" Style=\"Flat\">Cancel</Button><Button Name=\"f.add\" Style=\"Primary\">Add Server</Button></HBox>"
+		"</VBox></Border>";
+	const Rid form = Rwidget_create_from_xml(xml.c_str(), xml.size());
+	if (form == R_INVALID_ID) return;
+	Rwidget_add_child(form_box_, form);
+	f_name_ = Rwidget_find(form, "f.name");
+	f_command_ = Rwidget_find(form, "f.command");
+	f_args_ = Rwidget_find(form, "f.args");
+	f_env_ = Rwidget_find(form, "f.env");
+	f_where_ = Rwidget_find(form, "f.where");
+	f_error_ = Rwidget_find(form, "f.error");
+	f_add_ = Rwidget_find(form, "f.add");
+	f_cancel_ = Rwidget_find(form, "f.cancel");
+	Rcombo_box_add_item(f_where_, "Every project (yours)");
+	Rcombo_box_add_item(f_where_, "This project only");
+	Rcombo_box_set_selected(f_where_, 0);
+	for (const engine::EngineMcpList& l : mcp_lists_) {
+		if (!l.can_write) continue;
+		const Rid box = Rwidget_find(form, ("f.e." + l.engine).c_str());
+		if (box == R_INVALID_ID) continue;
+		Rcheckbox_set_checked(box, l.engine == def ? R_TRUE : R_FALSE);
+		f_engines_.emplace_back(l.engine, box);
+	}
+	Rbutton_set_clicked_callback(f_add_, &Hub::on_button, this);
+	Rbutton_set_clicked_callback(f_cancel_, &Hub::on_button, this);
+	set_visible(form_box_, true);
+	set_actions({}, {});
+	Rwidget_focus(f_name_);
+}
+
+void Hub::add_mcp() {
+	if (mcp_busy_) return;
+	engine::McpSpec spec;
+	spec.name = text_of(f_name_);
+	spec.command = text_of(f_command_);
+	spec.args = words(text_of(f_args_));
+	spec.env = words(text_of(f_env_));
+	spec.transport = spec.command.starts_with("http://") || spec.command.starts_with("https://") ? "http" : "stdio";
+	const bool project = f_where_ != R_INVALID_ID && Rcombo_box_get_selected(f_where_) == 1;
+	std::string problem;
+	if (spec.name.empty()) problem = "Give it a name.";
+	else if (spec.command.empty()) problem = "Give its command (npx, uvx, a program) or its URL.";
+	std::vector<std::pair<std::shared_ptr<const engine::Setup>, engine::McpSpec>> jobs;
+	std::string skipped;
+	for (const auto& [id, box] : f_engines_) {
+		if (!Rcheckbox_is_checked(box)) continue;
+		const auto l = std::find_if(mcp_lists_.begin(), mcp_lists_.end(), [&](const engine::EngineMcpList& x) { return x.engine == id; });
+		if (l == mcp_lists_.end()) continue;
+		engine::McpSpec one = spec;
+		one.scope = engine::mcp_scope_for(l->scopes, project);
+		if (one.scope.empty()) {
+			skipped += (skipped.empty() ? "" : ", ") + l->name;
+			continue;
+		}
+		jobs.emplace_back(engine::setup_of(id), one);
+	}
+	if (problem.empty() && jobs.empty())
+		problem = skipped.empty() ? "Pick the engines to add it to." : std::format("{} cannot keep a server {}.", skipped, project ? "for one project" : "for every project");
+	if (!problem.empty()) {
+		set_text(f_error_, problem);
+		return;
+	}
+	mcp_busy_ = true;
+	set_text(f_error_, "");
+	set_status("Adding " + spec.name + "\xE2\x80\xA6");
+	const engine::SetupContext ctx = app_.engines().context();
+	run_async_slow([this, alive = std::weak_ptr<bool>(alive_), jobs, ctx, skipped, name = spec.name] {
+		std::string done, failed;
+		for (const auto& [setup, one] : jobs) {
+			const engine::OpResult r = setup->add_mcp(ctx, one);
+			const std::string who = engine::short_name(setup->profile());
+			if (r.ok) done += (done.empty() ? "" : ", ") + who;
+			else failed += (failed.empty() ? "" : "\n") + who + ": " + r.error;
+		}
+		post_ui([this, alive, done, failed, skipped, name] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			mcp_busy_ = false;
+			if (done.empty()) {
+				set_status("");
+				set_text(f_error_, failed);
+				return;
+			}
+			set_visible(form_box_, false);
+			std::string line = std::format("Added {} to {}.", name, done);
+			if (!failed.empty()) line += " Failed: " + failed;
+			if (!skipped.empty()) line += " Not added to " + skipped + " (no such scope).";
+			app_.status(line);
+			set_status(line);
+			mcp_loaded_ = false;
+			fill();
+		});
+	});
+}
+
+void Hub::remove_mcp(const engine::McpOn& on) {
+	if (mcp_busy_) return;
+	std::string error;
+	std::shared_ptr<const engine::Setup> setup = engine::setup_of(on.engine);
+	const std::vector<std::string> argv = setup->mcp_remove_argv(on.entry.name, on.entry.scope, error);
+	if (argv.empty()) {
+		set_status(error.empty() ? "It cannot be removed here." : error);
+		return;
+	}
+	std::string cmd;
+	for (const std::string& a : argv) cmd += (cmd.empty() ? "" : " ") + a;
+	if (!ask("Remove MCP server", std::format("Remove {} from {} ({})?\n\nOdin runs: {}", on.entry.name, on.name, on.entry.scope, cmd))) return;
+	mcp_busy_ = true;
+	set_status("Removing " + on.entry.name + " from " + on.name + "\xE2\x80\xA6");
+	const engine::SetupContext ctx = app_.engines().context();
+	run_async_slow([this, alive = std::weak_ptr<bool>(alive_), setup, ctx, on] {
+		const engine::OpResult r = setup->remove_mcp(ctx, on.entry.name, on.entry.scope, on.entry.project);
+		post_ui([this, alive, r, on] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			mcp_busy_ = false;
+			const std::string line = r.ok ? std::format("Removed {} from {}.", on.entry.name, on.name) : std::format("Could not remove {} from {}: {}", on.entry.name, on.name, r.error);
+			set_status(line);
+			if (r.ok) app_.status(line);
+			mcp_loaded_ = false;
+			fill();
+		});
+	});
+}
+
+void Hub::open_terminal(const std::string& title, const std::string& typed, const std::string& mcp_hint) {
 	const Rid t = app_.terminal().open(title, {}, project_root());
 	if (t == R_INVALID_ID) {
 		app_.status("Cannot open a terminal.");
@@ -622,7 +966,36 @@ void Hub::open_terminal(const std::string& title, const std::string& typed) {
 	modal_->close();
 	// typed, not run: Enter is the user's
 	app_.terminal().paste(t, typed);
-	if (typed == "claude") app_.toast().show(Toast::Kind::Info, "In Claude Code, type /mcp and pick the server to log in.", {}, {}, 8.0);
+	if (!mcp_hint.empty()) app_.toast().show(Toast::Kind::Info, "In " + mcp_hint + ", open its MCP servers (/mcp) and pick the server to log in.", {}, {}, 8.0);
+}
+
+bool Hub::offer_publish(const std::string& line) {
+	engine::Registry& reg = engine::Registry::get();
+	const std::string id = reg.default_id();
+	if (id == "claude") {
+		if (!claude_plugin_in_use()) return false;
+		app_.toast().show(Toast::Kind::Info, line + " Publish to " + reg.short_name("claude") + " now (Odin's plugin)?", "Publish",
+			[this] { app_.commands().run("claude.integration.install"); }, 12.0);
+		return true;
+	}
+	if (!engine::setup_of(id)->caps().skills) return false;
+	const std::string who = reg.short_name(id);
+	app_.toast().show(Toast::Kind::Info, line + " Publish Odin's skills to " + who + " now (a copy in its skills folder)?", "Publish", [this, id, who] {
+		run_async_slow([this, alive = std::weak_ptr<bool>(alive_), id, who] {
+			const engine::PublishResult r = engine::publish_odin_skills(id);
+			post_ui([this, alive, r, who] {
+				const auto a = alive.lock();
+				if (!a || !*a) return;
+				std::string msg = r.ok ? std::format("{}'s skills in {}: {} written, {} unchanged{}.", brand::kName, who, r.written.size(), r.kept.size(),
+											 r.skipped.empty() ? std::string() : std::format(", {} left (yours has that name)", r.skipped.size()))
+									   : "Cannot publish to " + who + ": " + r.error;
+				app_.status(msg);
+				engine_skills_loaded_ = false;
+				if (modal_ && modal_->visible() && tab_ == Tab::Skills && !drafting_) fill();
+			});
+		});
+	}, 12.0);
+	return true;
 }
 
 // ------------------------------------------------------------------ skills
@@ -633,41 +1006,62 @@ void Hub::fill_skills() {
 		list_->set_rows({});
 		return;
 	}
-	skills_ = hub::all_skills(team::claude_dir(files::home()), project_roots(), editor_skills_dir());
+	// every engine's skills (Claude Code's too) through its engine::Setup, read on a worker
+	if (!engine_skills_loaded_) load_engine_skills();
+	skills_.clear();
+	skill_engines_.clear();
+	// Odin's own (the Claude Code Setup lists them as scope "editor") first, then each engine's group
+	for (const engine::EngineSkillList& l : engine_skills_)
+		for (const engine::SetupItem& i : l.skills)
+			if (i.scope == "editor") {
+				skills_.push_back({ i.name, i.description, i.scope, i.file });
+				skill_engines_.emplace_back("odin", brand::kName);
+			}
+	for (const engine::EngineSkillList& l : engine_skills_)
+		for (const engine::SetupItem& i : l.skills)
+			if (i.scope != "editor") {
+				skills_.push_back({ i.name, i.description, i.scope, i.file });
+				skill_engines_.emplace_back(l.engine, l.name);
+			}
+	std::string published; // where Odin's own go: Claude Code with its plugin, the others with their integration
+	for (const auto& e : engine::Registry::get().all())
+		if (engine::setup_of(e->id())->caps().skills) published += (published.empty() ? "" : ", ") + engine::Registry::get().short_name(e->id());
 	const std::string q = filter();
 	std::vector<RichList::Row> rows;
 	shown_.clear();
-	std::string source;
-	auto group = [](const std::string& s) {
-		if (s == "user") return std::string("YOURS (~/.claude/skills)");
-		if (s == "project") return std::string("THE PROJECT'S (.claude/skills)");
-		if (s == "editor") return std::string("THE EDITOR'S (published with its plugin)");
-		return "PLUGIN " + s;
-	};
+	std::string group;
 	for (size_t i = 0; i < skills_.size(); ++i) {
 		const hub::SkillFile& s = skills_[i];
-		if (!matches(q, { s.name, s.description, s.source })) continue;
-		if (s.source != source) {
-			source = s.source;
-			rows.push_back(header_row("h-" + source, group(source)));
+		const auto& [eng, eng_name] = skill_engines_[i];
+		if (!matches(q, { s.name, s.description, s.source, eng, eng_name })) continue;
+		if (eng != group) {
+			group = eng;
+			std::string title = eng == "odin" ? std::string(brand::kName) + "'S OWN (published to " + published + ")" : eng_name;
+			std::transform(title.begin(), title.end(), title.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+			rows.push_back(header_row("h-e-" + eng, title));
 			shown_.push_back(kHeader);
 		}
 		RichList::Row r;
-		r.key = files::generic(s.dir);
+		r.key = eng + ":" + files::generic(s.dir);
 		RichList::Seg name = seg(s.name);
 		name.bold = true;
 		name.fill = true;
 		r.line1.push_back(name);
+		if (eng != "odin") r.line1.push_back(chip(eng_name, RichList::Tone::Dim));
+		if (!s.source.empty() && s.source != "editor")
+			r.line1.push_back(chip(s.source == "odin" ? std::string("from ") + brand::kName : s.source, RichList::Tone::Faint));
 		RichList::Seg d = seg(s.description, RichList::Tone::Dim);
 		d.fill = true;
 		r.line2.push_back(d);
 		rows.push_back(std::move(r));
 		shown_.push_back(i);
 	}
-	list_->set_empty_text(skills_.empty() ? "No skill yet. Finish a piece of work with Claude, then \"Save last turn as skill\"." : "Nothing matches the filter.");
+	const size_t total = skills_.size();
+	list_->set_empty_text(engine_skills_loading_ && total == 0 ? "Reading every engine's skills\xE2\x80\xA6"
+						  : total == 0 ? "No skill yet. Finish a piece of work in a session, then \"Save last turn as skill\"." : "Nothing matches the filter.");
 	list_->set_rows(std::move(rows));
-	set_status(std::format("{} skill{}", skills_.size(), skills_.size() == 1 ? "" : "s"));
-	global_actions_ = { { "Save last turn as skill\xE2\x80\xA6", "A skill drafted from what Claude just did in the session in front", [this] { save_turn_as_skill(); }, true } };
+	set_status(std::format("{} skill{}{}", total, total == 1 ? "" : "s", engine_skills_loading_ ? " \xC2\xB7 reading the engines\xE2\x80\xA6" : ""));
+	global_actions_ = { { "Save last turn as skill\xE2\x80\xA6", "A skill drafted from what the agent just did in the session in front", [this] { save_turn_as_skill(); }, true } };
 	if (list_->selected() < 0) {
 		for (size_t r = 0; r < shown_.size(); ++r)
 			if (shown_[r] != kHeader) {
@@ -678,49 +1072,98 @@ void Hub::fill_skills() {
 	select_changed();
 	if (shown_.empty()) {
 		set_actions({}, global_actions_);
-		show_markdown("Skills", "A **skill** is a procedure Claude follows when it applies (a `SKILL.md`: its name, when to use it, the steps).\n\n"
-								"When a piece of work went well, **Save last turn as skill** drafts one from what Claude did; you review it and keep it "
-								"in the project (`.claude/skills`, shared through git) or as yours (published with the editor's plugin).");
+		show_markdown("Skills", "A **skill** is a procedure the agent follows when it applies (a `SKILL.md`: its name, when to use it, the steps).\n\n"
+								"When a piece of work went well, **Save last turn as skill** drafts one from what the agent did; you review it and save it "
+								"into the skills folders of the engines you pick (a project's, shared through git, or yours).");
 	}
+}
+
+void Hub::load_engine_skills() {
+	if (engine_skills_loading_) return;
+	engine_skills_loading_ = true;
+	// every engine that keeps skills of its own, installed (or configured); Claude Code's whether it is
+	// installed or not (its folders hold the editor's own skills too)
+	std::vector<std::pair<std::shared_ptr<const engine::Setup>, std::string>> setups;
+	engine::Registry& reg = engine::Registry::get();
+	for (const auto& e : reg.all()) {
+		const engine::EngineProfile* p = e->profile_of();
+		if (e->id() != "claude" && !e->available() && !(p && p->configured)) continue;
+		std::shared_ptr<const engine::Setup> setup = engine::setup_of(e->id());
+		if (setup->caps().skills) setups.emplace_back(setup, reg.short_name(e->id()));
+	}
+	const engine::SetupContext ctx = app_.engines().context();
+	run_async_slow([this, alive = std::weak_ptr<bool>(alive_), setups, ctx] {
+		std::vector<engine::EngineSkillList> lists;
+		for (const auto& [setup, name] : setups) {
+			engine::EngineSkillList l = engine::read_engine_skills(*setup, name, ctx);
+			// a copy of the editor's own (publish_odin_skills) says so
+			std::error_code ec;
+			for (engine::SetupItem& i : l.skills)
+				if (i.scope != "editor" && fs::is_regular_file(i.file / engine::kOdinSkillMark, ec)) i.scope = "odin";
+			if (!l.skills.empty()) lists.push_back(std::move(l));
+		}
+		post_ui([this, alive, lists = std::move(lists)]() mutable {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			engine_skills_loading_ = false;
+			engine_skills_loaded_ = true;
+			engine_skills_ = std::move(lists);
+			if (modal_ && modal_->visible() && tab_ == Tab::Skills && !drafting_) {
+				fill();
+				if (!pending_skill_.first.empty() || !pending_skill_.second.empty()) {
+					const auto [name, dir] = pending_skill_;
+					pending_skill_ = {};
+					select_skill(name, dir);
+				}
+			}
+		});
+	});
 }
 
 void Hub::skill_detail(size_t index) {
 	if (index >= skills_.size()) return;
 	const hub::SkillFile s = skills_[index];
+	const auto [eng, eng_name] = skill_engines_[index];
+	std::error_code ec;
+	const fs::path file = fs::is_directory(s.dir, ec) ? s.dir / "SKILL.md" : s.dir;
 	std::string text;
-	files::read(s.dir / "SKILL.md", text);
-	// the frontmatter as a table, the body as it is
+	files::read(file, text);
+	// the frontmatter's description on top, the body as it is
 	std::string body = text;
 	if (body.starts_with("---")) {
 		const size_t end = body.find("\n---", 3);
 		if (end != std::string::npos) body = body.substr(body.find('\n', end + 1) == std::string::npos ? body.size() : body.find('\n', end + 1) + 1);
 	}
-	const std::string md = "*" + md_escape(s.description) + "*\n\n`" + files::generic(s.dir / "SKILL.md") + "`\n\n---\n\n" + body;
-	show_markdown(s.name + " \xC2\xB7 " + s.source, md);
-	std::vector<Action> item{ { "Open SKILL.md", "Edit it in a tab", [this, s] {
-								   app_.docs().open(s.dir / "SKILL.md");
+	const bool own = eng == "odin";
+	std::string where = "`" + files::generic(file) + "`";
+	if (s.source == "odin") where += " (a copy of " + std::string(brand::kName) + "'s own: it is rewritten when " + brand::kName + "'s changes)";
+	show_markdown(s.name + " \xC2\xB7 " + eng_name + (s.source.empty() || own ? std::string() : " \xC2\xB7 " + s.source), "*" + md_escape(s.description) + "*\n\n" + where + "\n\n---\n\n" + body);
+	std::vector<Action> item{ { "Open SKILL.md", "Edit it in a tab", [this, file] {
+								   app_.docs().open(file);
 								   modal_->close();
 							   } } };
-	if (s.source == "editor" || s.source == "project")
+	// the editor's own and a project's (shared through git) can go from here; an engine's own stay its
+	if (own || s.source == "project")
 		item.push_back({ "Delete\xE2\x80\xA6", "Remove the skill's folder (asks first)", [this, s] {
 							if (!ask("Delete skill", "Delete the skill " + s.name + " (" + files::generic(s.dir) + ")?")) return;
-							std::error_code ec;
-							fs::remove_all(s.dir, ec);
+							std::error_code e;
+							fs::remove_all(s.dir, e);
+							engine_skills_loaded_ = false;
 							fill();
 						} });
 	set_actions(std::move(item), global_actions_);
 }
 
 void Hub::save_turn_as_skill() {
-	claude::AgentView* v = app_.claude().focus_view();
+	session::AgentView* v = app_.sessions().focus_view();
 	if (!v) {
-		app_.status("Save as skill: open the Claude session whose work you want to keep.");
+		app_.status("Save as skill: open the AI session whose work you want to keep.");
 		return;
 	}
-	const claude::Conversation& conv = v->session().conversation();
+	const session::Conversation& conv = v->session().conversation();
 	const auto& blocks = conv.blocks();
-	const auto turns = claude::turns_of(blocks);
-	const claude::TurnInfo* turn = nullptr;
+	const auto turns = session::turns_of(blocks);
+	const session::TurnInfo* turn = nullptr;
 	for (auto it = turns.rbegin(); it != turns.rend(); ++it)
 		if (it->finished() && it->steps > 0) {
 			turn = &*it;
@@ -732,28 +1175,28 @@ void Hub::save_turn_as_skill() {
 	}
 	hub::TurnDigest d;
 	for (size_t i = turn->first; i-- > 0;) {
-		if (blocks[i].kind == claude::Block::Kind::User) {
-			d.prompt = claude::without_image_lines(blocks[i].text);
+		if (blocks[i].kind == session::Block::Kind::User) {
+			d.prompt = session::without_image_lines(blocks[i].text);
 			break;
 		}
 	}
 	std::set<std::string> files_seen;
 	for (size_t i = turn->first; i < turn->end && i < blocks.size(); ++i) {
-		const claude::Block& b = blocks[i];
-		if (b.kind == claude::Block::Kind::Tool) {
+		const session::Block& b = blocks[i];
+		if (b.kind == session::Block::Kind::Tool) {
 			if (b.tool_name == "TodoWrite" || b.tool_name == "TaskUpdate" || b.tool_name == "TaskCreate") continue;
 			d.steps.emplace_back(b.tool_name, b.tool_arg);
 			if (b.tool_name == "Bash" && !b.tool_arg.empty()) d.commands.push_back(b.tool_arg);
 			if ((b.tool_name == "Edit" || b.tool_name == "Write" || b.tool_name == "MultiEdit") && files_seen.insert(b.tool_arg).second) d.files.push_back(b.tool_arg);
 		}
 	}
-	if (turn->answer != claude::TurnInfo::kNone && turn->answer < blocks.size()) d.answer = blocks[turn->answer].text;
+	if (turn->answer != session::TurnInfo::kNone && turn->answer < blocks.size()) d.answer = blocks[turn->answer].text;
 	draft_turn_ = d;
 	if (!build()) return;
 	importing_ = exporting_ = false;
 	tab_ = Tab::Skills;
 	for (const auto& [b, t] : tabs_) set_class(b, "active", t == Tab::Skills);
-	modal_->set_title("Claude \xC2\xB7 New skill");
+	modal_->set_title("Skills \xC2\xB7 New skill");
 	modal_->open();
 	start_draft(hub::skill_template(d), "from the last turn of " + v->session().cwd().filename().string());
 }
@@ -765,11 +1208,11 @@ void Hub::start_draft(std::string text, std::string origin) {
 	shown_.clear();
 	list_->set_empty_text("Review the draft on the right: the name, when to use it, the steps. Then save it.");
 	list_->set_rows({});
+	show_skill_targets();
 	show_editor("New skill \xC2\xB7 " + draft_origin_, text);
-	set_status("A template from the steps; \"Improve with Haiku\" asks a cheap model to generalize it (a few cents at most).");
-	set_actions({ { "Save to project", "Into <project>/.claude/skills: shared through git", [this] { save_draft(true); }, true },
-					{ "Save as mine", "Into the editor's skills: published to Claude Code with its plugin", [this] { save_draft(false); } },
-					{ improving_ ? "Improving\xE2\x80\xA6" : "Improve with Haiku", "Asks claude -p --model haiku to write it from the turn", [this] { improve_draft(); } },
+	set_status("A template from the steps; \"Improve with AI\" asks the default engine's cheapest model to generalize it (a few cents at most).");
+	set_actions({ { "Save", "Into the skills folders ticked under the draft", [this] { save_draft(); }, true },
+					{ improving_ ? "Improving\xE2\x80\xA6" : "Improve with AI", "Asks the default AI engine (its cheapest model, one quick call) to write it from the turn", [this] { improve_draft(); } },
 					{ "Cancel", "Drop the draft", [this] {
 						 drafting_ = false;
 						 fill();
@@ -777,40 +1220,84 @@ void Hub::start_draft(std::string text, std::string origin) {
 		{});
 }
 
+void Hub::show_skill_targets() {
+	if (editor_box_ == R_INVALID_ID) return;
+	if (targets_box_ != R_INVALID_ID) {
+		Rwidget_destroy(targets_box_);
+		targets_box_ = R_INVALID_ID;
+	}
+	target_boxes_.clear();
+	// the engines installed (or configured) whose Setup keeps skills in a folder of its own
+	engine::Registry& reg = engine::Registry::get();
+	engine::SkillTargetEnv env;
+	env.home = files::home();
+	env.project = project_root();
+	if (!env.project.empty() && files::is_remote(env.project)) env.project.clear();
+	env.editor_skills = editor_skills_dir();
+	if (const char* c = std::getenv("CODEX_HOME"); c && *c) env.codex_home = c;
+	for (const auto& e : reg.all()) {
+		const engine::EngineProfile* p = e->profile_of();
+		// Claude Code's folders (and the editor's own) are offered whether it is installed or not
+		if (e->id() != "claude" && !e->available() && !(p && p->configured)) continue;
+		if (!engine::setup_of(e->id())->caps().skills) continue;
+		env.engines.emplace_back(e->id(), reg.short_name(e->id()));
+	}
+	skill_targets_ = engine::skill_targets(env);
+	const std::vector<std::string> ticked = engine::default_skill_targets(skill_targets_, reg.default_id());
+	std::string boxes;
+	for (const engine::SkillTarget& t : skill_targets_)
+		boxes += std::format("<Checkbox Name=\"t.{}\" Slot.VAlign=\"Center\">{}</Checkbox>", esc_xml(t.id), esc_xml(t.label));
+	const std::string xml = "<HBox Spacing=\"14\"><Label Class=\"muted\" Slot.VAlign=\"Center\">Save into</Label>" +
+		(boxes.empty() ? std::string("<Label Class=\"dim\" Slot.VAlign=\"Center\">No engine keeps skills in a folder.</Label>") : boxes) + "</HBox>";
+	targets_box_ = Rwidget_create_from_xml(xml.c_str(), xml.size());
+	if (targets_box_ == R_INVALID_ID) return;
+	Rwidget_add_child(editor_box_, targets_box_);
+	for (const engine::SkillTarget& t : skill_targets_) {
+		const Rid box = Rwidget_find(targets_box_, ("t." + t.id).c_str());
+		if (box == R_INVALID_ID) continue;
+		Rwidget_set_tooltip(box, (t.hint + ": " + files::generic(t.dir)).c_str());
+		Rcheckbox_set_checked(box, std::find(ticked.begin(), ticked.end(), t.id) != ticked.end() ? R_TRUE : R_FALSE);
+		target_boxes_.emplace_back(t.id, box);
+	}
+}
+
 void Hub::improve_draft() {
 	if (improving_) return;
-	const char* stand_in = brand::env("CLAUDE_CMD");
-	if ((stand_in && *stand_in) || Process::which("claude").empty()) {
-		set_status("Claude Code is not on the PATH: the template stays.");
+	engine::QuickRequest request;
+	request.prompt = hub::skill_prompt(draft_turn_);
+	request.tier = engine::Tier::Cheap;
+	// the engine that would answer: a stand-in Claude Code (CLAUDE_CMD, the tests') never runs a real prompt
+	if (const engine::QuickCommand probe = engine::quick_command_for({}, request); probe.error.empty() && probe.engine_id == "claude") {
+		const char* stand_in = brand::env("CLAUDE_CMD");
+		if (stand_in && *stand_in) {
+			set_status("A stand-in Claude Code is set (CLAUDE_CMD): the template stays.");
+			return;
+		}
+	}
+	std::weak_ptr<bool> alive = alive_;
+	// the default engine's one-shot mode (another installed engine's when it has none): no tools, no MCP, nothing kept
+	const engine::QuickCommand command = engine::quick_prompt_async({}, request, files::config_dir() / "cache" / "skill-draft", [this, alive](engine::QuickResult r) {
+		const auto a = alive.lock();
+		if (!a || !*a) return;
+		improving_ = false;
+		if (!drafting_) return;
+		const std::string skill = r.ok ? hub::skill_from_reply(r.text) : std::string();
+		if (skill.empty()) {
+			set_status(std::format("{} did not answer with a skill: the template stays.", r.name));
+			return;
+		}
+		Rtext_editor_set_text(editor_, skill.c_str());
+		set_status(std::format("{}'s draft: review it, then save.", r.name));
+	});
+	if (!command.error.empty()) {
+		set_status(command.error + " The template stays.");
 		return;
 	}
 	improving_ = true;
-	set_status("Haiku is writing the skill\xE2\x80\xA6");
-	const std::string prompt = hub::skill_prompt(draft_turn_);
-	const fs::path cwd = files::config_dir() / "cache" / "skill-draft";
-	std::weak_ptr<bool> alive = alive_;
-	run_async_slow([this, alive, prompt, cwd] {
-		std::error_code ec;
-		fs::create_directories(cwd, ec);
-		// no tools, no MCP, nothing kept: an answer only
-		const ProcessResult r = Process::run({ "claude", "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--no-session-persistence" }, cwd, prompt);
-		const std::string skill = r.started && r.exit_code == 0 ? hub::skill_from_reply(r.out) : std::string();
-		post_ui([this, alive, skill] {
-			const auto a = alive.lock();
-			if (!a || !*a) return;
-			improving_ = false;
-			if (!drafting_) return;
-			if (skill.empty()) {
-				set_status("Haiku did not answer with a skill: the template stays.");
-				return;
-			}
-			Rtext_editor_set_text(editor_, skill.c_str());
-			set_status("Haiku's draft: review it, then save.");
-		});
-	});
+	set_status(std::format("{}{} is writing the skill\xE2\x80\xA6", command.note.empty() ? std::string() : command.note + " ", command.name));
 }
 
-void Hub::save_draft(bool into_project) {
+void Hub::save_draft() {
 	const std::string text = editor_text();
 	if (const std::string problem = hub::skill_problem(text); !problem.empty()) {
 		set_status(problem);
@@ -818,35 +1305,52 @@ void Hub::save_draft(bool into_project) {
 		return;
 	}
 	const std::string name = hub::skill_header(text).first;
-	fs::path dir;
-	if (into_project) {
-		const fs::path root = project_root();
-		if (root.empty()) {
-			set_status("No project is open: save it as yours.");
-			return;
-		}
-		dir = root / ".claude" / "skills" / name;
-	} else {
-		dir = editor_skills_dir() / name;
+	std::vector<engine::SkillTarget> chosen;
+	for (const auto& [id, box] : target_boxes_) {
+		if (!Rcheckbox_is_checked(box)) continue;
+		const auto t = std::find_if(skill_targets_.begin(), skill_targets_.end(), [&](const engine::SkillTarget& x) { return x.id == id; });
+		if (t != skill_targets_.end()) chosen.push_back(*t);
+	}
+	if (chosen.empty()) {
+		set_status(skill_targets_.empty() ? "No engine keeps skills in a folder: nowhere to save it." : "Tick where to save it (under the draft).");
+		return;
 	}
 	std::error_code ec;
-	if (fs::exists(dir / "SKILL.md", ec) && !ask("Replace skill", "A skill named " + name + " exists in " + files::generic(dir) + ". Replace it?"))
-		return;
-	fs::create_directories(dir, ec);
-	if (!files::write(dir / "SKILL.md", text)) {
-		set_status("Cannot write " + files::generic(dir / "SKILL.md"));
+	std::string existing;
+	for (const engine::SkillTarget& t : chosen)
+		if (fs::exists(t.dir / name / "SKILL.md", ec)) existing += "\n" + files::generic(t.dir / name);
+	if (!existing.empty() && !ask("Replace skill", "A skill named " + name + " exists in:" + existing + "\n\nReplace it?")) return;
+	std::string saved, failed;
+	bool project = false, editor = false;
+	fs::path first_file;
+	for (const engine::SkillTarget& t : chosen) {
+		const fs::path dir = t.dir / name;
+		fs::create_directories(dir, ec);
+		if (!files::write(dir / "SKILL.md", text)) {
+			failed += (failed.empty() ? "" : ", ") + files::generic(dir / "SKILL.md");
+			continue;
+		}
+		saved += (saved.empty() ? "" : ", ") + t.label;
+		project = project || t.id == "claude-project";
+		editor = editor || t.id == "editor";
+		if (first_file.empty()) first_file = dir / "SKILL.md";
+	}
+	if (saved.empty()) {
+		set_status("Cannot write " + failed);
 		return;
 	}
 	drafting_ = false;
+	engine_skills_loaded_ = false; // the other engines' lists show it too
 	fill();
-	if (into_project) {
-		app_.toast().show(Toast::Kind::Info, "Skill " + name + " saved in the project (.claude/skills): commit it to share it.", "Open",
-			[this, dir] { app_.docs().open(dir / "SKILL.md"); }, 8.0);
-	} else {
-		// Claude Code has it once the editor's plugin is published again
-		app_.toast().show(Toast::Kind::Info, "Skill " + name + " saved. Publish it to Claude Code now (the editor's plugin)?", "Publish",
-			[this] { app_.commands().run("claude.integration.install"); }, 12.0);
-	}
+	std::string line = "Skill " + name + " saved: " + saved + ".";
+	if (!failed.empty()) line += " Cannot write " + failed + ".";
+	set_status(line);
+	// the editor's own skills reach the engine in use: Claude Code with its plugin, another one a copy in its skills folder
+	if (editor && offer_publish(line)) {}
+	else if (project)
+		app_.toast().show(Toast::Kind::Info, line + " Commit the project's .claude/skills to share it.", "Open", [this, first_file] { app_.docs().open(first_file); }, 8.0);
+	else
+		app_.toast().show(Toast::Kind::Info, line, "Open", [this, first_file] { app_.docs().open(first_file); }, 6.0);
 }
 
 // ------------------------------------------------------------------ memory
@@ -922,9 +1426,9 @@ std::map<std::string, std::string> Hub::existing_skills() const {
 	std::map<std::string, std::string> out;
 	std::error_code error;
 	if (!fs::is_directory(editor_skills_dir(), error)) return out;
-	for (const auto& e : fs::directory_iterator(editor_skills_dir(), error)) {
+	for (fs::directory_iterator it(editor_skills_dir(), error), end; !error && it != end; it.increment(error)) {
 		std::string text;
-		if (files::read(e.path() / "SKILL.md", text)) out[e.path().filename().string()] = text;
+		if (files::read(it->path() / "SKILL.md", text)) out[it->path().filename().string()] = text;
 	}
 	return out;
 }
@@ -954,7 +1458,8 @@ void Hub::fill_packs() {
 		rows.push_back(header_row("h-skills", "SKILLS TO EXPORT"));
 		shown_.push_back(kHeader);
 		for (size_t i = 0; i < export_skills_.size(); ++i) {
-			if (!matches(q, { fs::path(export_skills_[i].first).filename().string() })) continue;
+			const std::string from = i < export_skill_from_.size() ? export_skill_from_[i] : std::string();
+			if (!matches(q, { fs::path(export_skills_[i].first).filename().string(), from })) continue;
 			RichList::Row r;
 			r.key = "s:" + export_skills_[i].first;
 			RichList::Seg tick = seg(export_skills_[i].second ? "\xE2\x98\x91" : "\xE2\x98\x90", export_skills_[i].second ? RichList::Tone::Accent : RichList::Tone::Dim);
@@ -963,8 +1468,29 @@ void Hub::fill_packs() {
 			RichList::Seg name = seg(fs::path(export_skills_[i].first).filename().string());
 			name.fill = true;
 			r.line1.push_back(name);
+			if (!from.empty()) r.line1.push_back(chip(from, RichList::Tone::Faint));
 			rows.push_back(std::move(r));
 			shown_.push_back(export_agents_.size() + i);
+		}
+		// "Into the project": the engines whose project format it is written in
+		rows.push_back(header_row("h-targets", "INTO THE PROJECT FOR"));
+		shown_.push_back(kHeader);
+		for (size_t i = 0; i < export_targets_.size(); ++i) {
+			const hub::ProjectLayout* l = hub::project_layout(export_targets_[i].first);
+			if (!l) continue;
+			RichList::Row r;
+			r.key = "e:" + l->engine;
+			RichList::Seg tick = seg(export_targets_[i].second ? "\xE2\x98\x91" : "\xE2\x98\x90", export_targets_[i].second ? RichList::Tone::Accent : RichList::Tone::Dim);
+			tick.action = "tick";
+			r.line1.push_back(tick);
+			RichList::Seg name = seg(engine::Registry::get().short_name(l->engine));
+			name.fill = true;
+			r.line1.push_back(name);
+			RichList::Seg hint = seg(l->hint, RichList::Tone::Dim);
+			hint.fill = true;
+			r.line2.push_back(hint);
+			rows.push_back(std::move(r));
+			shown_.push_back(export_agents_.size() + export_skills_.size() + i);
 		}
 		list_->set_rows(std::move(rows));
 		size_t n = 0;
@@ -973,10 +1499,11 @@ void Hub::fill_packs() {
 		set_status(std::format("{} ticked \xC2\xB7 a click on the box ticks it", n));
 		show_markdown("Export", "Tick the bots (with their mascot, color and tone) and skills to put in the pack.\n\n"
 								"- **Save pack\xE2\x80\xA6**: one `.cedpack` file (JSON, text only) to send or keep.\n"
-								"- **Into the project**: the agents into `.claude/agents` and the skills into `.claude/skills` of the project, "
-								"so everyone who clones it has them (commit them).");
+								"- **Into the project**: in the format of each engine ticked under *Into the project for* (Claude Code: `.claude/agents`, "
+								"`.claude/skills`; Codex: `.agents/skills`; OpenCode: `.opencode/skill`), so everyone who clones it has them (commit them). "
+								"Bots go only where the engine reads agents from a project.");
 		set_actions({ { "Save pack\xE2\x80\xA6", "Write a .cedpack file", [this] { export_pack(false); }, true },
-						{ "Into the project", "Write them into the project's .claude folder (asks first)", [this] { export_pack(true); } },
+						{ "Into the project", "Write them into the project, in the format of the engines ticked (asks first)", [this] { export_pack(true); } },
 						{ "Cancel", "", [this] {
 							 exporting_ = false;
 							 fill();
@@ -1031,13 +1558,35 @@ void Hub::fill_packs() {
 			 export_skills_.clear();
 			 for (const team::Teammate& t : app_.team().members())
 				 if (t.scope != team::Scope::Plugin && !t.orchestrator && t.enabled) export_agents_.emplace_back(t.id, t.scope == team::Scope::Personal);
-			 for (const hub::SkillFile& s : hub::all_skills(team::claude_dir(files::home()), project_roots(), editor_skills_dir()))
-				 if (s.source == "user" || s.source == "project" || s.source == "editor") export_skills_.emplace_back(files::generic(s.dir), s.source == "editor");
+			 export_skill_from_.clear();
+			 export_targets_.clear();
+			 // every engine's own skills (its Setup's: files only), the editor's ticked; a plugin's and the
+			 // editor's copies in another engine (publish_odin_skills) left out
+			 engine::Registry& reg = engine::Registry::get();
+			 const engine::SetupContext ctx = app_.engines().context();
+			 std::set<std::string> seen;
+			 for (const auto& e : reg.all()) {
+				 const engine::EngineProfile* p = e->profile_of();
+				 const bool usable = e->id() == "claude" || e->available() || (p && p->configured);
+				 if (usable && hub::project_layout(e->id())) export_targets_.emplace_back(e->id(), e->id() == reg.default_id());
+				 const auto setup = engine::setup_of(e->id());
+				 if (!usable || !setup->caps().skills) continue;
+				 for (const engine::SetupItem& i : setup->skills(ctx)) {
+					 std::error_code ec;
+					 const bool claude_own = e->id() == "claude" && (i.scope == "user" || i.scope == "project" || i.scope == "editor");
+					 const bool other_own = e->id() != "claude" && !fs::is_regular_file(i.file / engine::kOdinSkillMark, ec);
+					 if (!(claude_own || other_own) || !seen.insert(files::generic(i.file)).second) continue;
+					 export_skills_.emplace_back(files::generic(i.file), i.scope == "editor");
+					 export_skill_from_.push_back(i.scope == "editor" ? std::string(brand::kName) : reg.short_name(e->id()) + (i.scope.empty() ? "" : " \xC2\xB7 " + i.scope));
+				 }
+			 }
+			 if (!export_targets_.empty() && std::none_of(export_targets_.begin(), export_targets_.end(), [](const auto& t) { return t.second; }))
+				 export_targets_.front().second = true;
 			 fill();
 		 } },
 		{ "Import file\xE2\x80\xA6", "A .cedpack file", [this] { import_from_file(); } },
 		{ "Import URL\xE2\x80\xA6", "A .cedpack at an https address", [this] { import_from_url(false); } },
-		{ "Import git\xE2\x80\xA6", "A git repository's .claude/agents and .claude/skills (cloned to a temporary folder)", [this] { import_from_url(true); } },
+		{ "Import git\xE2\x80\xA6", "A git repository's bots and skills in any engine's format: .claude, .agents, .opencode, .kiro (cloned to a temporary folder)", [this] { import_from_url(true); } },
 	};
 	if (list_->selected() < 0 || list_->selected() >= static_cast<int>(shown_.size())) list_->select(1);
 	select_changed();
@@ -1061,7 +1610,7 @@ void Hub::template_detail(size_t index) {
 	const hub::Template tpl = list[index];
 	const bool added = app_.team().find(tpl.teammate.id) != nullptr;
 	show_markdown(tpl.teammate.name + " \xC2\xB7 " + tpl.teammate.role,
-		"*" + tpl.why + "*\n\n**When Claude delegates to it:** " + tpl.teammate.description + "\n\n**Tools:** " +
+		"*" + tpl.why + "*\n\n**When the agent delegates to it:** " + tpl.teammate.description + "\n\n**Tools:** " +
 			[&] {
 				std::string s;
 				for (const auto& t : tpl.teammate.tools) s += (s.empty() ? "" : ", ") + t;
@@ -1111,25 +1660,44 @@ void Hub::export_pack(bool into_project) {
 			set_status("No project is open.");
 			return;
 		}
+		std::vector<const hub::ProjectLayout*> layouts;
+		std::string where, names;
+		for (const auto& [id, on] : export_targets_)
+			if (const hub::ProjectLayout* l = hub::project_layout(id); on && l) {
+				layouts.push_back(l);
+				where += "\n\xE2\x80\xA2 " + engine::Registry::get().short_name(id) + ": " + l->hint;
+				names += (names.empty() ? "" : ", ") + engine::Registry::get().short_name(id);
+			}
+		if (layouts.empty()) {
+			set_status("Tick the engines to write it for (under Into the project for).");
+			return;
+		}
+		const bool agents_go = std::any_of(layouts.begin(), layouts.end(), [](const hub::ProjectLayout* l) { return !l->agents.empty(); });
 		if (!ask("Into the project",
-				std::format("Write {} agent file(s) into {}/.claude/agents and {} skill(s) into .claude/skills? Existing files of the same name are replaced.",
-					pack.agents.size(), files::generic(root), pack.skills.size())))
+				std::format("Write {} bot(s) and {} skill(s) into {}, for:{}\n\n{}Existing files of the same name are replaced.", agents_go ? pack.agents.size() : 0,
+					pack.skills.size(), files::generic(root), where,
+					!agents_go && !pack.agents.empty() ? "None of these engines reads bots from a project: the bots are left out. " : "")))
 			return;
 		std::error_code ec;
-		for (const hub::PackAgent& a : pack.agents) {
-			fs::create_directories(root / ".claude" / "agents", ec);
-			files::write(root / ".claude" / "agents" / (a.id + ".md"), a.text);
+		for (const hub::ProjectLayout* l : layouts) {
+			if (!l->agents.empty())
+				for (const hub::PackAgent& a : pack.agents) {
+					fs::create_directories(root / l->agents, ec);
+					files::write(root / l->agents / (a.id + ".md"), a.text);
+				}
+			if (!l->skills.empty())
+				for (const hub::PackSkill& s : pack.skills)
+					for (const auto& [path, text] : s.files) {
+						const fs::path f = root / l->skills / s.name / path;
+						fs::create_directories(f.parent_path(), ec);
+						files::write(f, text);
+					}
 		}
-		for (const hub::PackSkill& s : pack.skills)
-			for (const auto& [path, text] : s.files) {
-				const fs::path f = root / ".claude" / "skills" / s.name / path;
-				fs::create_directories(f.parent_path(), ec);
-				files::write(f, text);
-			}
 		exporting_ = false;
+		engine_skills_loaded_ = false;
 		app_.team().reload();
 		fill();
-		app_.toast().show(Toast::Kind::Info, "Written into the project's .claude folder: commit it to share the team.", {}, {}, 8.0);
+		app_.toast().show(Toast::Kind::Info, "Written into the project for " + names + ": commit it to share the team.", {}, {}, 8.0);
 		return;
 	}
 	RFileDialogDesc desc{};
@@ -1177,7 +1745,7 @@ void Hub::import_from_file() {
 
 void Hub::import_from_url(bool git) {
 	const auto url = prompt_text(app_.window(), git ? "Import from git" : "Import from a URL",
-		git ? "Repository (https or ssh): its .claude/agents and .claude/skills are read" : "Address of a .cedpack file (https)", "");
+		git ? "Repository (https or ssh): its bots and skills in any engine's format (.claude, .agents, .opencode, .kiro) are read" : "Address of a .cedpack file (https)", "");
 	if (!url || url->empty()) return;
 	const std::string address = *url;
 	if (!git && !address.starts_with("https://")) {
@@ -1196,9 +1764,8 @@ void Hub::import_from_url(bool git) {
 			if (!r.started) error = "git is not installed.";
 			else if (r.exit_code != 0) error = "git clone failed: " + r.err.substr(0, 300);
 			else {
-				hub::Pack p = hub::pack_from_folder(tmp / ".claude" / "agents", tmp / ".claude" / "skills", fs::path(address).stem().string());
-				if (p.agents.empty() && p.skills.empty()) p = hub::pack_from_folder(tmp / "agents", tmp / "skills", fs::path(address).stem().string());
-				if (p.agents.empty() && p.skills.empty()) error = "The repository has no .claude/agents or .claude/skills.";
+				hub::Pack p = hub::pack_from_repo(tmp, fs::path(address).stem().string());
+				if (p.agents.empty() && p.skills.empty()) error = "The repository has no bots or skills in any engine's format (.claude, .agents, .opencode, .kiro; agents/, skills/).";
 				else pack = std::move(p);
 			}
 			std::error_code ec;
@@ -1312,8 +1879,9 @@ void Hub::apply_import() {
 	importing_ = false;
 	app_.team().reload();
 	fill();
-	app_.toast().show(Toast::Kind::Info, std::format("Imported {} bot(s) and {} skill(s).", agents, skills), skills ? "Publish skills" : "",
-		skills ? std::function<void()>([this] { app_.commands().run("claude.integration.install"); }) : std::function<void()>(), 10.0);
+	// the skills go to the editor's own: offered to the engine in use (Claude Code with its plugin)
+	const std::string line = std::format("Imported {} bot(s) and {} skill(s).", agents, skills);
+	if (!skills || !offer_publish(line)) app_.toast().show(Toast::Kind::Info, line, {}, {}, 10.0);
 }
 
 // ------------------------------------------------------------------ previews
@@ -1433,10 +2001,6 @@ void Hub::fill_kiro() {
 		kiro_steering_.size(), kiro_steering_.size() == 1 ? "" : "s", kiro_agents_.size(), kiro_agents_.size() == 1 ? "" : "s",
 		installed ? "found" : "not on the PATH"));
 	global_actions_ = {
-		{ "New Kiro session", "A session on Kiro (kiro-cli acp) in a folder you pick", [this] {
-			 modal_->close();
-			 app_.commands().run("ai.new.kiro");
-		 } },
 		{ published.empty() ? "Publish team to Kiro" : "Update team in Kiro",
 			"Your bots (Maestro and the others) as Kiro agents: odin-*.json in ~/.kiro/agents (only those files)",
 			[this] { publish_kiro_team(true); } },
@@ -1456,7 +2020,7 @@ void Hub::fill_kiro() {
 		show_markdown("Kiro",
 			"Kiro's specs (`.kiro/specs/<name>/requirements.md`, `design.md`, `tasks.md`), steering files (`.kiro/steering`, "
 			"`~/.kiro/steering`) and agents (`.kiro/agents`, `~/.kiro/agents`) of your projects show here.\n\n"
-			"A session on Kiro: **AI: New Session with Another Engine...** \xE2\x86\x92 Kiro (it runs `kiro-cli acp`; sign in once with `kiro-cli login`).");
+			"A session on Kiro: make it the default engine (Settings \xE2\x80\xBA AI), then **AI: New Session...** (it runs `kiro-cli acp`; sign in once with `kiro-cli login`).");
 	}
 }
 
@@ -1484,7 +2048,7 @@ void Hub::kiro_detail(size_t index) {
 			if (!t.details.empty()) md += t.details + "\n\n";
 			md += "---\n\n";
 			item.push_back({ "Run with agent", "The task, with the spec's files, drafted in the composer of the session in front (you send it)", [this, sp, t] {
-								app_.claude().draft_prompt(engine::kiro::task_prompt(sp, t), sp.project);
+								app_.sessions().draft_prompt(engine::kiro::task_prompt(sp, t), sp.project);
 								modal_->close();
 							}, !t.done });
 		} else {
@@ -1492,7 +2056,7 @@ void Hub::kiro_detail(size_t index) {
 			for (const auto& t : sp.task_list) {
 				if (t.done || t.optional) continue;
 				item.push_back({ "Run next task", std::format("Task {}: {}", t.id, t.text), [this, sp, t] {
-									app_.claude().draft_prompt(engine::kiro::task_prompt(sp, t), sp.project);
+									app_.sessions().draft_prompt(engine::kiro::task_prompt(sp, t), sp.project);
 									modal_->close();
 								}, true });
 				break;
@@ -1528,9 +2092,12 @@ void Hub::publish_kiro_team(bool publish) {
 	std::error_code ec;
 	if (!publish) {
 		int removed = 0;
-		for (const auto& entry : fs::directory_iterator(dir, ec)) {
-			const std::string name = entry.path().filename().string();
-			if (engine::kiro::own_agent_file(name) && fs::remove(entry.path(), ec)) ++removed;
+		std::vector<fs::path> owned;
+		for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+			if (engine::kiro::own_agent_file(it->path().filename().string())) owned.push_back(it->path());
+		for (const fs::path& f : owned) {
+			std::error_code rm;
+			if (fs::remove(f, rm)) ++removed;
 		}
 		app_.toast().show(Toast::Kind::Info, std::format("Removed {} of the editor's agents from {}", removed, files::generic(dir)), {}, {}, 4.0);
 		if (modal_ && modal_->visible() && tab_ == Tab::Kiro) fill();
@@ -1552,7 +2119,7 @@ void Hub::publish_kiro_team(bool publish) {
 		std::string prompt = team::full_prompt(*t, team.notes_file(*t), team.notes(*t));
 		if (t->orchestrator) prompt += engine::kiro::maestro_kiro_section(team.members(), user_agents);
 		const Json j = engine::kiro::agent_json(*t, prompt);
-		if (files::write(dir / engine::kiro::agent_file_name(t->id), claude::pretty_json(j))) {
+		if (files::write(dir / engine::kiro::agent_file_name(t->id), session::pretty_json(j))) {
 			++written;
 			fs::remove(dir / engine::kiro::legacy_agent_file_name(t->id), ec); // its file of before the rename
 		}
@@ -1573,7 +2140,7 @@ const char* kTeamUpsell =
 	"**Team Workspace** is for companies: one place for your team's shared setup, so every developer starts with the same bots and guardrails.\n\n"
 	"- **Bots**: their instructions, mascot, color and tone\n"
 	"- **Skills**: the team's SKILL.md folders\n"
-	"- **Approval rules**: what Claude may run without asking, the same for everyone\n"
+	"- **Approval rules**: what the agent may run without asking, the same for everyone\n"
 	"- **Routine templates**: the routines the team relies on (they arrive turned off)\n\n"
 	"Admins publish, members pull, every version is kept. It comes with a **Team plan**; everything else in Odin stays free, with or without an account.";
 
@@ -1616,7 +2183,7 @@ void Hub::pull_team() {
 			for (const std::string& n : report.notes) team_note_ += "\n- " + n;
 			// what changed on disk, read again
 			app_.team().reload();
-			app_.claude().approvals().reload();
+			app_.sessions().approvals().reload();
 			app_.routines().reload();
 			app_.toast().show(Toast::Kind::Info, "Team Workspace: " + report.summary());
 		}
@@ -1887,9 +2454,19 @@ void Hub::on_button(Rid button, void* user_data) {
 		self->show_tab(tab);
 		return;
 	}
+	if (button != R_INVALID_ID && button == self->f_add_) {
+		self->add_mcp();
+		return;
+	}
+	if (button != R_INVALID_ID && button == self->f_cancel_) {
+		self->fill();
+		return;
+	}
 	if (button == Rwidget_find(self->root_, "hub.refresh")) {
 		self->app_.team().reload();
 		if (self->tab_ == Tab::Team) self->team_loaded_ = false;
+		if (self->tab_ == Tab::Connectors) self->mcp_loaded_ = false;
+		if (self->tab_ == Tab::Skills) self->engine_skills_loaded_ = false;
 		self->fill();
 		return;
 	}

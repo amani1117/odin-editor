@@ -1,12 +1,13 @@
 #include "team/team_window.hpp"
 
 #include "engine/engine.hpp"
+#include "engine/engine_quick.hpp"
 #include "flow/flow_center.hpp"
 #include "agentmsg/agentmsg_center.hpp"
 
 #include "app/editor_app.hpp"
-#include "claude/agent_view.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/agent_view.hpp"
+#include "session/sessions.hpp"
 #include "core/files.hpp"
 #include "editor/document_manager.hpp"
 #include "core/json.hpp"
@@ -49,6 +50,7 @@ enum Action {
 	kModelLogin, // the form's engine: its sign-in in a terminal
 	kUseAgy,     // the form's engine: Antigravity instead of the legacy Gemini CLI
 	kOpenFile,       // the form's "Open file": the definition of an agent the editor did not make
+	kPublish,        // Odin's bots written into the engine in use as its own agents (Kiro, Antigravity, OpenCode)
 };
 
 
@@ -117,10 +119,11 @@ void TeamWindow::build_roster() {
 			<HBox Spacing="8">
 				<Label Class="section" Slot.VAlign="Center" Slot.Fill="1">YOUR TEAM</Label>
 				<Button Name="team.starter" Style="Flat" Tooltip="The editor's starter specialists (Revi, Fixo, Nó, Bugsy, Testa, Lancha): on or off. Maestro always stays.">Starter pack</Button>
+				<Button Name="team.publish" Style="Flat" Visibility="Collapsed">Publish bots</Button>
 				<Button Name="team.new" Style="Primary">New Bot...</Button>
 			</HBox>
 			<TextInput Name="team.filter" Placeholder="Filter bots (name, what it does, where it comes from)..."/>
-			<Label Class="dim" Wrap="true">Every agent your Claude Code has (yours, the project's, your plugins') is a bot on the team: Maestro orchestrates them all. Their files are never changed by Odin.</Label>
+			<Label Name="team.intro" Class="dim" Wrap="true"/>
 			<ScrollBox Slot.Fill="1"><VBox Name="team.cards" Spacing="6"/></ScrollBox>
 		</VBox>
 		<VBox Slot.Fill="2" Spacing="8">
@@ -132,7 +135,7 @@ void TeamWindow::build_roster() {
 			<Border Class="plate" Padding="8"><VBox Spacing="3">
 				<Label Class="dim" Wrap="true">• One bot = one responsibility. Two jobs? Two bots.</Label>
 				<Label Class="dim" Wrap="true">• Maestro plans and hands work out; the others do one thing well.</Label>
-				<Label Class="dim" Wrap="true">• A precise description: Claude reads it to choose who gets the work.</Label>
+				<Label Class="dim" Wrap="true">• A precise description: the agent reads it to choose who gets the work.</Label>
 				<Label Class="dim" Wrap="true">• Least privilege: only the tools the job needs (a reviewer reads).</Label>
 				<Label Class="dim" Wrap="true">• Small tasks with clear inputs and outputs; decisions written as "Decision: …".</Label>
 			</VBox></Border>
@@ -150,6 +153,8 @@ void TeamWindow::build_roster() {
 	bindings_.push_back({ this, kStarter, {} });
 	starter_ = Rwidget_find(roster_, "team.starter");
 	Rbutton_set_clicked_callback(starter_, &TeamWindow::on_click, &bindings_.back());
+	bindings_.push_back({ this, kPublish, {} });
+	Rbutton_set_clicked_callback(Rwidget_find(roster_, "team.publish"), &TeamWindow::on_click, &bindings_.back());
 	filter_ = Rwidget_find(roster_, "team.filter");
 	if (filter_ != R_INVALID_ID)
 		Rtext_input_set_changed_callback(filter_, [](Rid, const char* text, void* user_data) {
@@ -173,16 +178,32 @@ void TeamWindow::fill_roster() {
 	Team& team = team_;
 	Rwidget_clear_children(cards_);
 	card_runs_.clear();
-	// the bindings of the cards go with them (the New and Starter buttons' stay: the first two)
-	while (bindings_.size() > 2) bindings_.pop_back();
+	// the bindings of the cards go with them (the New, Starter and Publish buttons' stay: the first three)
+	while (bindings_.size() > 3) bindings_.pop_back();
 	if (starter_ != R_INVALID_ID) Rbutton_set_text(starter_, team.starter_pack() ? "Starter pack: on" : "Starter pack: off");
+	// the engine in use takes Odin's bots as its own agents (Kiro, Antigravity, OpenCode): offered
+	if (const Rid publish = Rwidget_find(roster_, "team.publish"); publish != R_INVALID_ID) {
+		const auto setup = engine::setup_of(team.config_engine_id());
+		set_visible(publish, setup->caps().publish);
+		const std::string name = engine::Registry::get().short_name(team.config_engine_id());
+		Rbutton_set_text(publish, std::format("Publish to {}", name).c_str());
+		Rwidget_set_tooltip(publish, std::format("Write Odin's bots into {} as its own agents (odin-<id> files in {}): its sessions can then run them natively",
+			name, team.user_agents_label()).c_str());
+	}
 	// grouped by where they come from: Maestro and the editor's, then the user's, the project's, the plugins'
 	struct Group {
 		const char* title;
 		std::vector<const team::Teammate*> list;
 	};
-	Group groups[] = { { "MAESTRO AND ODIN'S BOTS", {} }, { "YOUR BOTS \xC2\xB7 ~/.claude/agents", {} },
-		{ "THIS PROJECT'S BOTS \xC2\xB7 .claude/agents", {} }, { "FROM YOUR PLUGINS", {} } };
+	// the folders of the engine in use (Claude Code's, Kiro's, Antigravity's...)
+	const std::string user_dir = team.user_agents_label(), project_dir = team.project_agents_label();
+	const std::string user_title = user_dir.empty() ? std::string("YOUR BOTS") : "YOUR BOTS \xC2\xB7 " + user_dir;
+	const std::string project_title = "THIS PROJECT'S BOTS \xC2\xB7 " + project_dir;
+	if (roster_ != R_INVALID_ID)
+		set_text(Rwidget_find(roster_, "team.intro"),
+			std::format("Every agent your {} has (yours, the project's{}) is a bot on the team: Maestro orchestrates them all. Their files are never changed by Odin.",
+				team.config_engine_name(), team.config_engine_id() == "claude" ? ", your plugins'" : ""));
+	Group groups[] = { { "MAESTRO AND ODIN'S BOTS", {} }, { user_title.c_str(), {} }, { project_title.c_str(), {} }, { "FROM YOUR PLUGINS", {} } };
 	for (const auto& t : team.members()) {
 		if (!filter_text_.empty()) {
 			std::string hay = t.id + " " + t.name + " " + t.role + " " + t.description + " " + scope_name(t.scope) + " " + t.plugin;
@@ -200,6 +221,12 @@ void TeamWindow::fill_roster() {
 		const team::Teammate& t = *tp;
 		std::string tools = t.tools.empty() ? std::string("every tool") : std::format("{} tools", t.tools.size());
 		std::string meta = std::format("{} \xC2\xB7 {} \xC2\xB7 {}", team::tone_key(t.tone), tools, scope_name(t.scope));
+		// the skills it relies on, each its engine lacks flagged (a warning: it still runs)
+		if (!t.skills.empty()) {
+			const auto& by_engine = team.engine_skills();
+			meta += std::format(" \xC2\xB7 {}skills: {}", team.missing_skills(t).empty() ? "" : "\xE2\x9A\xA0 ",
+				team::declared_skills_text(t, team::skills_of(by_engine, team.skills_engine(t))));
+		}
 		// engine · model: one popup button on a row of its own (every engine, each with its models); an
 		// agent the editor did not make gets an override for Odin, its own file untouched
 		const bool own = team.owns_file(t);
@@ -239,7 +266,7 @@ void TeamWindow::fill_roster() {
 				<Label Class="dim" FontSize="11" Slot.VAlign="Center" Wrap="true" MaxWidth="160">{}</Label>
 			</HBox>
 			<Label Class="dim" FontSize="11" Slot.Padding="62,0,0,0" Wrap="true" Visibility="{}">{}</Label></VBox></Border>)x",
-			t.enabled ? "1" : "0.5", "", esc(t.name), esc(t.role), esc(t.scope == team::Scope::Plugin ? std::string("plugin") : t.scope == team::Scope::User ? std::string("~/.claude") : std::string(scope_name(t.scope))), esc(cut(t.description, 180)), esc(meta),
+			t.enabled ? "1" : "0.5", "", esc(t.name), esc(t.role), esc(t.scope == team::Scope::Plugin ? std::string("plugin") : t.scope == team::Scope::User ? (user_dir.empty() ? std::string("yours") : user_dir) : std::string(scope_name(t.scope))), esc(cut(t.description, 180)), esc(meta),
 			t.orchestrator ? "Collapsed" : "Visible", t.enabled ? "Disable" : "Enable", removable ? "Visible" : "Collapsed",
 			t.scope == team::Scope::BuiltIn ? "Reset" : "Remove", esc(badge), esc(override_note), persona.empty() ? "Collapsed" : "Visible", esc(persona));
 		const Rid card = Rwidget_create_from_xml(xml.c_str(), xml.size());
@@ -280,14 +307,14 @@ void TeamWindow::fill_roster() {
 	// now: who works in the session in front, and the decisions its teammates wrote
 	Rwidget_clear_children(now_);
 	Rwidget_clear_children(decisions_);
-	claude::AgentView* view = app_.claude().focus_view();
+	session::AgentView* view = app_.sessions().focus_view();
 	std::vector<team::Presence> rows;
 	std::vector<std::pair<const team::Teammate*, std::string>> decisions;
 	if (view) {
 		const team::Teammate& main = team.who(view->session().agent());
-		rows = team::presence(view->session().conversation().activity(), team.members(), main, claude::Activity::now());
+		rows = team::presence(view->session().conversation().activity(), team.members(), main, session::Activity::now());
 		for (const auto& b : view->session().conversation().blocks()) {
-			if (b.kind != claude::Block::Kind::Text) continue;
+			if (b.kind != session::Block::Kind::Text) continue;
 			for (auto& d : team::decisions_in(b.text)) decisions.emplace_back(&main, std::move(d));
 		}
 	}
@@ -309,8 +336,11 @@ void TeamWindow::fill_roster() {
 			engine = view->session().engine_id();
 			model = view->session().model();
 		}
-		const std::string badge = team::engine_model_badge(engine::Registry::get().engine(engine.empty() ? std::string("claude") : engine).name(), model);
-		line(now_, rows[i].who, claude::compact_step(rows[i].text) + "  [" + badge + "]", i == 0 ? 0 : 18);
+		// a bot without an engine of its own runs on the session's (a subagent of it), else the default
+		if (engine.empty() && view) engine = view->session().engine_id();
+		if (engine.empty()) engine = engine::Registry::get().default_id();
+		const std::string badge = team::engine_model_badge(engine::Registry::get().engine(engine).name(), model);
+		line(now_, rows[i].who, session::compact_step(rows[i].text) + "  [" + badge + "]", i == 0 ? 0 : 18);
 	}
 	if (decisions.empty()) line(decisions_, nullptr, "No decision written yet (bots write them as \"Decision: …\").", 0);
 	for (const auto& [who, d] : decisions) line(decisions_, who, d, 0);
@@ -346,6 +376,18 @@ void TeamWindow::on_click(Rid, void* user_data) {
 		case kStarter:
 			team.set_starter_pack(!team.starter_pack());
 			break;
+		case kPublish: {
+			const std::string name = engine::Registry::get().short_name(team.config_engine_id());
+			if (!confirm(self->app_.window(), "Team",
+					std::format("Write Odin's bots into {} as its own agents (odin-<id> files in {})?\n\nOnly those files are written; your own {} agents are not touched.",
+						name, team.user_agents_label(), name)))
+				break;
+			std::string message;
+			team.publish_bots({}, true, message);
+			self->app_.status("Team: {}", message);
+			self->fill_roster();
+			break;
+		}
 		case kRemove:
 			if (const team::Teammate* t = team.find(value)) {
 				const std::string what = t->scope == team::Scope::BuiltIn ? std::format("Reset {} to how it comes?", t->name)
@@ -393,7 +435,7 @@ void TeamWindow::on_click(Rid, void* user_data) {
 		case kCancel:
 			if (self->form_modal_) self->form_modal_->close();
 			break;
-		case kDraft: self->draft_with_claude(); break;
+		case kDraft: self->draft_with_ai(); break;
 		case kOpenFile:
 			if (!self->editing_.file.empty()) {
 				if (self->form_modal_) self->form_modal_->close();
@@ -455,10 +497,13 @@ void TeamWindow::build_form() {
 					<ComboBox Name="f.persona" Width="240" Slot.VAlign="Center" Tooltip="Who it is on its engine: one of the engine's own agents, or this bot's definition carried in the first prompt"/>
 					<Label Name="f.persona.note" Class="dim" FontSize="11" Slot.VAlign="Center" Slot.Fill="1" Wrap="true"/></HBox>
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Kept</Label>
-					<Button Name="scope.personal" Style="Flat" Tooltip="Yours, in Odin's settings (every project)">personal</Button><Button Name="scope.project" Style="Flat" Tooltip="In the project (.claude/agents): everyone on the repository gets it">project</Button>
+					<Button Name="scope.personal" Style="Flat" Tooltip="Yours, in Odin's settings (every project)">personal</Button><Button Name="scope.project" Style="Flat" Tooltip="In the project ({}): everyone on the repository gets it">project</Button>
 					<Label Name="f.kept.note" Class="dim" FontSize="11" Slot.VAlign="Center" Slot.Fill="1" Wrap="true"/></HBox>
 				<HBox Spacing="8"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Tools</Label><Checkbox Name="t.all" Text="every tool"/>{}</HBox>
 				<HBox Spacing="8" Slot.Padding="68,0,0,0">{}</HBox>
+				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Skills</Label>
+					<TextInput Name="f.skills" Width="240" Slot.VAlign="Center" Placeholder="comma-separated: lint, deploy" Tooltip="The skills it relies on (comma-separated): checked against its engine's skills and named when it gets work"/>
+					<Label Name="f.skills.note" Class="dim" FontSize="11" Slot.VAlign="Center" Slot.Fill="1" Wrap="true"/></HBox>
 				<Label Class="dim">Instructions (how it works, what it never does, what it reports back)</Label>
 				<Border Class="plate" Padding="2" Slot.Fill="1" MinHeight="160"><VBox Name="f.instructions" Slot.Fill="1"/></Border>
 			</VBox>
@@ -469,11 +514,11 @@ void TeamWindow::build_form() {
 				</VBox></Border>
 				<Label Class="section">CHECKS</Label>
 				<Border Class="plate" Padding="8" Slot.Fill="1"><ScrollBox><VBox Name="f.lint" Spacing="4"/></ScrollBox></Border>
-				<Button Name="f.draft" Tooltip="Write its role, what it is for, tools and instructions from the name and what you typed (a quick Claude call, haiku)">Draft with Claude</Button>
+				<Button Name="f.draft" Tooltip="Write its role, what it is for, tools and instructions from the name and what you typed (a quick call to the default AI engine, its cheapest model)">Draft with AI</Button>
 				<HBox Spacing="8"><Spacer Slot.Fill="1"/><Button Name="f.cancel" Style="Flat">Cancel</Button><Button Name="f.save" Style="Primary">Save</Button></HBox>
 			</VBox>
 		</HBox>)x",
-		mascots, swatches, tools, tools2);
+		mascots, swatches, esc(team_.project_agents_label()), tools, tools2);
 	form_ = Rwidget_create_from_xml(xml.c_str(), xml.size());
 	if (form_ == R_INVALID_ID) return;
 	Rwidget_add_child(form_modal_->content(), form_);
@@ -486,8 +531,10 @@ void TeamWindow::build_form() {
 	f_preview_ = Rwidget_find(form_, "f.preview");
 	f_status_ = Rwidget_find(form_, "f.status");
 	f_lint_ = Rwidget_find(form_, "f.lint");
+	f_skills_ = Rwidget_find(form_, "f.skills");
+	f_skills_note_ = Rwidget_find(form_, "f.skills.note");
 	f_all_tools_ = Rwidget_find(form_, "t.all");
-	for (Rid input : { f_name_, f_role_, f_description_, f_color_ }) Rtext_input_set_changed_callback(input, &TeamWindow::on_text, this);
+	for (Rid input : { f_name_, f_role_, f_description_, f_color_, f_skills_ }) Rtext_input_set_changed_callback(input, &TeamWindow::on_text, this);
 	f_instructions_ = Rtext_editor_create(nullptr);
 	Rtext_editor_set_line_numbers(f_instructions_, R_FALSE);
 	Rtext_editor_set_word_wrap(f_instructions_, R_TRUE);
@@ -617,7 +664,7 @@ void TeamWindow::edit(const std::string& id) {
 	editing_existing_ = true;
 	fill_form(*t);
 	set_text(f_title_, std::format("{} \xC2\xB7 {}", t->name, t->scope == team::Scope::BuiltIn ? "comes with Odin" : t->scope == team::Scope::Personal ? "your Odin bot"
-		: t->scope == team::Scope::User ? "your Claude Code agent" : t->scope == team::Scope::Plugin ? "from a plugin" : "this project's"));
+		: t->scope == team::Scope::User ? std::format("your {} agent", team_.config_engine_name()) : t->scope == team::Scope::Plugin ? "from a plugin" : "this project's"));
 	form_modal_->set_title("Edit bot");
 	form_modal_->open();
 }
@@ -632,6 +679,9 @@ void TeamWindow::fill_form(const team::Teammate& t) {
 	Rcheckbox_set_checked(f_all_tools_, t.tools.empty() ? R_TRUE : R_FALSE);
 	for (auto& [name, box] : f_tools_)
 		Rcheckbox_set_checked(box, std::find(t.tools.begin(), t.tools.end(), name) != t.tools.end() ? R_TRUE : R_FALSE);
+	std::string skills;
+	for (const auto& skill : t.skills) skills += (skills.empty() ? "" : ", ") + skill;
+	Rtext_input_set_text(f_skills_, skills.c_str());
 	// its engine and model, preselected (an engine the registry does not know: listed by its id)
 	asked_engines_.clear();
 	f_model_other_ = false;
@@ -675,7 +725,7 @@ void TeamWindow::set_form_readonly(bool readonly) {
 	}
 	set_visible(f_ro_, readonly);
 	set_visible(Rwidget_find(form_, "f.ro.open"), readonly && !t.file.empty());
-	for (Rid input : { f_name_, f_role_, f_description_ }) {
+	for (Rid input : { f_name_, f_role_, f_description_, f_skills_ }) {
 		Rtext_input_set_read_only(input, readonly ? R_TRUE : R_FALSE);
 		Rwidget_set_opacity(input, readonly ? 0.55f : 1.0f);
 	}
@@ -687,7 +737,14 @@ void TeamWindow::set_form_readonly(bool readonly) {
 	Rwidget_set_enabled(Rwidget_find(form_, "f.draft"), readonly ? R_FALSE : R_TRUE);
 	// where it is kept: a new one's choice; an agent the editor did not make stays where it is
 	std::string kept;
-	if (readonly) kept = t.scope == team::Scope::Plugin ? "in its plugin" : t.scope == team::Scope::User ? "yours, in ~/.claude/agents" : "the project's .claude/agents";
+	if (readonly) {
+		// its own folder, as the engine names it ("~/.claude/agents", ".agents/agents")
+		const std::string folder = t.file.empty() ? std::string() : files::generic(t.file.parent_path().parent_path().filename() / t.file.parent_path().filename());
+		const std::string user_dir = team_.user_agents_label(), project_dir = team_.project_agents_label();
+		kept = t.scope == team::Scope::Plugin ? std::string("in its plugin")
+			: t.scope == team::Scope::User    ? "yours, in " + (user_dir.empty() ? "~/" + folder : user_dir)
+											  : "the project's " + (folder.empty() ? project_dir : folder);
+	}
 	else if (editing_existing_ && t.scope == team::Scope::BuiltIn) kept = "comes with Odin: your changes are kept in Odin's settings";
 	set_text(Rwidget_find(form_, "f.kept.note"), kept);
 }
@@ -723,7 +780,7 @@ void TeamWindow::fill_persona_popup() {
 	const team::PersonaPlan plan = team_.persona_plan(read_form(), engine);
 	std::string note = "\xE2\x86\x92 " + plan.label;
 	if (!plan.note.empty()) note += " \xC2\xB7 " + plan.note;
-	if (!team::has_native_agents(engine) && engine != "claude") note += std::format(" ({} has no agents of its own)", name);
+	if (!engine::runs_native_agents(engine::setup_of(engine)->profile())) note += std::format(" ({} has no agents of its own)", name);
 	set_text(f_persona_note_, note);
 }
 
@@ -756,6 +813,18 @@ team::Teammate TeamWindow::read_form() const {
 		for (const auto& [name, box] : f_tools_) {
 			if (Rcheckbox_is_checked(box)) t.tools.push_back(name);
 		}
+	t.skills.clear();
+	std::string word;
+	for (const char c : text(f_skills_) + ",") {
+		if (c != ',') {
+			word += c;
+			continue;
+		}
+		while (!word.empty() && std::isspace(static_cast<unsigned char>(word.back()))) word.pop_back();
+		while (!word.empty() && std::isspace(static_cast<unsigned char>(word.front()))) word.erase(0, 1);
+		if (!word.empty() && std::find(t.skills.begin(), t.skills.end(), word) == t.skills.end()) t.skills.push_back(word);
+		word.clear();
+	}
 	if (!editing_existing_ || t.id.empty()) t.id = team::make_id(t.name);
 	return t;
 }
@@ -774,6 +843,20 @@ void TeamWindow::update_preview() {
 	mark(f_tone_btns_, std::string(team::tone_key(t.tone)));
 	mark(f_scope_btns_, f_readonly_ ? "" : t.scope == team::Scope::Project ? "project" : "personal");
 	mark(f_mascot_btns_, t.mascot);
+	// its skills against its engine's: a missing one is a warning, never an error
+	{
+		const std::string engine = team_.skills_engine(t);
+		const team::EngineSkills* on = team::skills_of(team_.engine_skills(), engine);
+		const std::vector<std::string> missing = team::missing_skills(t, on);
+		std::string note;
+		if (!missing.empty()) {
+			for (const auto& m : missing) note += (note.empty() ? "" : ", ") + m;
+			note = std::format("\xE2\x9A\xA0 not on {}: {} (it is told to do that part another way)", on->name, note);
+		} else if (!t.skills.empty()) {
+			note = on ? std::format("all on {}", on->name) : std::format("{}'s skills are not read yet", engine::Registry::get().short_name(engine));
+		}
+		set_text(f_skills_note_, note);
+	}
 	// the lint: good practices, as the definition is written
 	Rwidget_clear_children(f_lint_);
 	const auto issues = team::lint(t);
@@ -827,38 +910,34 @@ void TeamWindow::save_form() {
 	if (form_modal_) form_modal_->close();
 }
 
-// a first definition from the name, role and purpose: a short call to the cheapest model
-void TeamWindow::draft_with_claude() {
+// a first definition from the name, role and purpose: a short call to the default engine's cheapest model
+void TeamWindow::draft_with_ai() {
 	const team::Teammate t = read_form();
 	if (t.name.empty() && t.role.empty() && t.description.empty()) {
-		app_.status("Bot: write a name, a role or what it is for first (Draft with Claude starts from them).");
+		app_.status("Bot: write a name, a role or what it is for first (Draft with AI starts from them).");
 		return;
 	}
-	const std::string prompt = std::format(
-		"Write a Claude Code subagent definition for a bot named \"{}\" whose job is \"{}\" ({}). One responsibility only. "
+	engine::QuickRequest request;
+	request.prompt = std::format(
+		"Write a subagent definition for an AI coding agent: a bot named \"{}\" whose job is \"{}\" ({}). One responsibility only. "
 		"Reply with JSON only, no prose: {{\"role\": \"2-4 words\", \"description\": \"when to delegate to it, 1-2 sentences\", "
 		"\"tools\": [least-privilege subset of Read, Grep, Glob, Edit, Write, Bash, WebFetch, WebSearch], \"instructions\": \"its system "
 		"prompt: how it works step by step, what it must never do, what it reports back\"}}",
 		t.name, t.role, t.description);
-	app_.status("Bot: drafting with Claude (haiku)...");
-	if (const Rid b = Rwidget_find(form_, "f.draft"); b != R_INVALID_ID) {
-		Rbutton_set_text(b, "Drafting\xE2\x80\xA6");
-		Rwidget_set_enabled(b, R_FALSE);
-	}
+	request.tier = engine::Tier::Cheap;
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, prompt] {
-		const ProcessResult r = Process::run({ "claude", "-p", "--model", "haiku", prompt }, files::home());
-		post_ui([this, alive, r] {
+	const engine::QuickCommand command = engine::quick_prompt_async({}, request, files::config_dir() / "cache" / "bot-draft", [this, alive](engine::QuickResult r) {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			if (const Rid b = Rwidget_find(form_, "f.draft"); b != R_INVALID_ID) {
-				Rbutton_set_text(b, "Draft with Claude");
+				Rbutton_set_text(b, "Draft with AI");
 				Rwidget_set_enabled(b, f_readonly_ ? R_FALSE : R_TRUE);
 			}
-			const size_t open = r.out.find('{'), close = r.out.rfind('}');
-			const auto json = open != std::string::npos && close > open ? Json::parse(std::string_view(r.out).substr(open, close - open + 1)) : std::nullopt;
+			const size_t open = r.text.find('{'), close = r.text.rfind('}');
+			const auto json = open != std::string::npos && close > open ? Json::parse(std::string_view(r.text).substr(open, close - open + 1)) : std::nullopt;
 			if (!json || !json->is_object()) {
-				app_.status("Bot: Claude's draft could not be read{}. Try again, or write it yourself.", r.started ? "" : " (is `claude` installed and signed in?)");
+				app_.status("Bot: {}'s draft could not be read{}. Try again, or write it yourself.", r.name,
+					r.started ? std::string() : std::format(" (is {} installed and signed in?)", r.name));
 				return;
 			}
 			if (!(*json)["role"].as_string().empty()) Rtext_input_set_text(f_role_, (*json)["role"].as_string().c_str());
@@ -875,7 +954,15 @@ void TeamWindow::draft_with_claude() {
 			update_preview();
 			app_.status("Bot: drafted. Read it, change what you want, then Save.");
 		});
-	});
+	if (!command.error.empty()) {
+		app_.status("Bot: {}", command.error);
+		return;
+	}
+	app_.status("Bot: drafting with {}\xE2\x80\xA6", command.name);
+	if (const Rid b = Rwidget_find(form_, "f.draft"); b != R_INVALID_ID) {
+		Rbutton_set_text(b, "Drafting\xE2\x80\xA6");
+		Rwidget_set_enabled(b, R_FALSE);
+	}
 }
 
 } // namespace ed
@@ -890,7 +977,7 @@ std::vector<team::ModelEntry> TeamWindow::model_entries_of(const std::string& en
 	std::vector<team::EngineModel> listed;
 	for (const auto& m : app_.flows().models_of(id)) listed.push_back({ m.value, m.label, m.resolved });
 	const engine::EngineProfile* profile = engine::Registry::get().engine(id).profile_of();
-	return team::model_entries(id, listed, profile ? profile->models : std::vector<std::string>{});
+	return profile ? team::model_entries(id, listed, profile->models, profile->model_aliases) : team::model_entries(id, listed);
 }
 
 std::string TeamWindow::run_badge(const team::Teammate& t) {

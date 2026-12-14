@@ -5,6 +5,7 @@
 #include <chrono>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -179,7 +180,9 @@ bool safe_relative(std::string_view path) {
 }
 
 std::mutex g_live_mutex;
-std::map<std::string, McpLive> g_live;
+// engine id ("claude", "codex"...) -> server name -> what its sessions said
+std::map<std::string, std::map<std::string, McpLive>> g_live;
+std::function<std::string()> g_default_engine; // note_mcp_states without an engine: the engine in use
 
 } // namespace
 
@@ -281,8 +284,9 @@ void note_mcp_init(const Json& line) {
 	const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	auto seen = mcp_live_of(line, now);
 	std::lock_guard lock(g_live_mutex);
+	auto& claude = g_live["claude"]; // an init line is Claude Code's stream-json
 	for (auto& [name, live] : seen) {
-		McpLive& kept = g_live[name];
+		McpLive& kept = claude[name];
 		// what mcp_status said of it stays while its status is the same
 		if (kept.status == live.status) {
 			live.error = kept.error;
@@ -294,11 +298,26 @@ void note_mcp_init(const Json& line) {
 	}
 }
 
+void set_mcp_default_engine(std::function<std::string()> source) {
+	std::lock_guard lock(g_live_mutex);
+	g_default_engine = std::move(source);
+}
+
 void note_mcp_states(const std::vector<engine::McpServerState>& states) {
+	std::function<std::string()> source;
+	{
+		std::lock_guard lock(g_live_mutex);
+		source = g_default_engine;
+	}
+	note_mcp_states(source ? source() : std::string("claude"), states);
+}
+
+void note_mcp_states(const std::string& engine, const std::vector<engine::McpServerState>& states) {
 	const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	std::lock_guard lock(g_live_mutex);
+	auto& of = g_live[engine.empty() ? std::string("claude") : engine];
 	for (const engine::McpServerState& s : states) {
-		McpLive& live = g_live[s.name];
+		McpLive& live = of[s.name];
 		const bool same = live.status == s.status;
 		live.status = s.status;
 		live.when = now;
@@ -312,9 +331,10 @@ void note_mcp_states(const std::vector<engine::McpServerState>& states) {
 	}
 }
 
-std::map<std::string, McpLive> mcp_live() {
+std::map<std::string, McpLive> mcp_live(const std::string& engine) {
 	std::lock_guard lock(g_live_mutex);
-	return g_live;
+	const auto it = g_live.find(engine.empty() ? std::string("claude") : engine);
+	return it != g_live.end() ? it->second : std::map<std::string, McpLive>();
 }
 
 void clear_mcp_live() {
@@ -460,7 +480,7 @@ std::string skill_template(const TurnDigest& turn, std::string_view name_in) {
 
 std::string skill_prompt(const TurnDigest& turn) {
 	std::string out =
-		"Write a Claude Code skill (a SKILL.md) that lets an agent repeat the procedure below next time. "
+		"Write an agent skill (a SKILL.md, as Claude Code and other coding agents read it) that lets an agent repeat the procedure below next time. "
 		"Answer with only the file in one ```markdown fence: YAML frontmatter with `name` (lower-case-dashes) and "
 		"`description` (when to use it, one sentence starting with \"Use when\"), then concise sections: When to use, "
 		"Steps (numbered, generalized: no one-off ids or paths unless they are the point), Commands, Checks. "
@@ -504,7 +524,7 @@ std::string skill_problem(std::string_view md) {
 	auto [name, description] = skill_header(trim(md));
 	if (name.empty()) return "The frontmatter has no name.";
 	if (skill_slug(name) != name) return "The name must be lower case letters, digits and dashes (" + skill_slug(name) + ").";
-	if (description.empty()) return "The frontmatter has no description: Claude reads it to know when to use the skill.";
+	if (description.empty()) return "The frontmatter has no description: the agent reads it to know when to use the skill.";
 	return {};
 }
 
@@ -634,6 +654,38 @@ Pack pack_from_folder(const fs::path& agents_dir, const fs::path& skills_dir, st
 		PackSkill s = read_skill_folder(d, d.filename().string());
 		if (!s.files.empty() && s.files.front().first == "SKILL.md") pack.skills.push_back(std::move(s));
 	}
+	return pack;
+}
+
+const std::vector<ProjectLayout>& project_layouts() {
+	static const std::vector<ProjectLayout> layouts = {
+		{ "claude", fs::path(".claude") / "agents", fs::path(".claude") / "skills", ".claude/agents, .claude/skills" },
+		{ "codex", {}, fs::path(".agents") / "skills", ".agents/skills (skills only)" },
+		{ "opencode", {}, fs::path(".opencode") / "skill", ".opencode/skill (skills only)" },
+	};
+	return layouts;
+}
+
+const ProjectLayout* project_layout(std::string_view engine) {
+	for (const ProjectLayout& l : project_layouts())
+		if (l.engine == engine) return &l;
+	return nullptr;
+}
+
+Pack pack_from_repo(const fs::path& root, std::string name) {
+	static const char* agent_dirs[] = { ".claude/agents", ".agents/agents", ".opencode/agent", ".opencode/agents", ".kiro/agents" };
+	static const char* skill_dirs[] = { ".claude/skills", ".agents/skills", ".opencode/skill", ".opencode/skills", ".kiro/skills" };
+	Pack pack;
+	pack.name = name;
+	auto merge = [&pack](Pack p) {
+		for (PackAgent& a : p.agents)
+			if (std::none_of(pack.agents.begin(), pack.agents.end(), [&](const PackAgent& x) { return x.id == a.id; })) pack.agents.push_back(std::move(a));
+		for (PackSkill& s : p.skills)
+			if (std::none_of(pack.skills.begin(), pack.skills.end(), [&](const PackSkill& x) { return x.name == s.name; })) pack.skills.push_back(std::move(s));
+	};
+	for (const char* d : agent_dirs) merge(pack_from_folder(root / fs::path(d), {}, name));
+	for (const char* d : skill_dirs) merge(pack_from_folder({}, root / fs::path(d), name));
+	if (pack.agents.empty() && pack.skills.empty()) merge(pack_from_folder(root / "agents", root / "skills", name));
 	return pack;
 }
 

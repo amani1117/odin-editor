@@ -31,10 +31,10 @@ namespace ed {
 
 class ModalPanel;
 class RichList;
-namespace claude {
+namespace session {
 class ChatView;
 class Conversation;
-} // namespace claude
+} // namespace session
 
 class Inbox : public Module {
 public:
@@ -94,8 +94,8 @@ private:
 
 	std::unique_ptr<ModalPanel> modal_;
 	std::unique_ptr<RichList> list_;
-	std::unique_ptr<claude::Conversation> conv_;
-	std::unique_ptr<claude::ChatView> view_;
+	std::unique_ptr<session::Conversation> conv_;
+	std::unique_ptr<session::ChatView> view_;
 	Rid root_ = R_INVALID_ID, title_ = R_INVALID_ID, meta_ = R_INVALID_ID, body_box_ = R_INVALID_ID, editor_ = R_INVALID_ID,
 		empty_ = R_INVALID_ID, count_label_ = R_INVALID_ID;
 	Rid buttons_[5] = { R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, R_INVALID_ID };

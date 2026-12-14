@@ -1,7 +1,7 @@
 # Multi-engine orchestration: delegation, flows, fan-out
 
-Odin runs bots on **different engines and models** and connects their work: Maestro (on Claude
-Code) hands a review to a bot on Codex with the model `astra`, a flow file chains plan →
+Odin runs bots on **different engines and models** and connects their work: Maestro (on your
+default engine) hands a review to a bot on Codex with the model `astra`, a flow file chains plan →
 implement → review with a loop, two engines plan the same task side by side and you pick one (or a
 judge merges them). Everything shows as a graph in the Bots Board.
 
@@ -316,8 +316,18 @@ a reminder").
    appended (summary, files, risks, open questions, STATUS; fan-out branches too). Each prompt
    includes it trimmed to a budget (~6k tokens): the newest entries whole, older ones reduced to
    their heading, the first summary lines and STATUS, the oldest left out with a note.
-3. **The project's rules** for an engine that does not read `CLAUDE.md` (Codex, Gemini…): its
-   CLAUDE.md (bounded) is included, and Codex is told that the AGENTS.md next to it applies too.
+3. **The project's rules** the step's engine does not read itself: the nearest instructions file of
+   another engine (`CLAUDE.md` for Codex or Antigravity, `AGENTS.md` for Claude Code; each engine's
+   own are its profile's `instructions_files`) is included (bounded), and the engine is told that its
+   own file next to it applies too. Nothing is carried when its own file has it already (`@`-imported,
+   the same text or a link).
+   **The bot's skills on its engine** too: skills are per engine (Claude Code's `~/.claude/skills`,
+   Antigravity's `~/.gemini/config/skills`, Codex's `$CODEX_HOME/skills`), so the step is told
+   "Skills available to you on <engine>" (the ones its `skills:` frontmatter declares first) and,
+   for a declared skill its engine lacks, to do that part another way or say so in its report. On
+   an engine that lists its skills itself (Claude Code, Codex, Antigravity: its profile's
+   `lists_skills`) only the declared ones are named. A bot whose
+   definition is carried to its engine gets the same lines inside the carried definition instead.
 4. **The report contract**: every step must answer with `## Summary`, `## Files changed`,
    `## Risks`, `## Open questions` and a last `STATUS: <word>` line, so the notebook and the next
    prompt read them reliably.
@@ -328,8 +338,10 @@ a reminder").
 The exact package a node got is its **Context sent** in the Flow tab, so you can audit it.
 
 A delegation's prompt (`delegate`) is the same idea in short: the task, the context the caller
-gave, the files to start from, the folder, the project's rules for a non-Claude engine, the report
-contract with your STATUS words.
+gave, the files to start from, the folder, the project's rules for a non-Claude engine, the bot's
+skills on its engine, the report contract with your STATUS words. Maestro's roster lists the skills
+by engine (Claude Code's, then each engine an enabled bot runs on) and each bot's declared skills on
+its line, a missing one marked "(not on <engine>)".
 
 ## Settings
 

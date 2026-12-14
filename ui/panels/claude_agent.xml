@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  A Claude Code agent tab (src/claude/agent_view.cpp): the conversation
+  An AI session tab, any engine (src/session/agent_view.cpp): the conversation
   (painted by ChatView into "agent.chat"), the composer (a TextEditor put into
   "agent.composer"), and the files the session changed with their diffs.
   Enter sends, Shift+Enter is a new line, Esc stops the turn.
@@ -14,9 +14,9 @@
 			<Label Name="agent.cwd" Class="dim"/>
 		</VBox>
 		<!-- the session's changes as badges: a click opens them in a drawer over the chat (Mod+Alt+K) -->
-		<Button Name="agent.badge.ai" Class="pill" Visibility="Collapsed" Tooltip="What Claude changed in this session (Mod+Alt+K)">✦ 0</Button>
+		<Button Name="agent.badge.ai" Class="pill" Visibility="Collapsed" Tooltip="What the agent changed in this session (Mod+Alt+K)">✦ 0</Button>
 		<Button Name="agent.badge.git" Class="pill" Visibility="Collapsed" Tooltip="What git sees changed in the session's places (Mod+Alt+K)">± 0</Button>
-		<Label Name="agent.badge.dot" Class="t-amber" FontSize="10" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Files Claude asks you to review">●</Label>
+		<Label Name="agent.badge.dot" Class="t-amber" FontSize="10" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Files the agent asks you to review">●</Label>
 		<!-- a session on a remote host (docs/remote.md): where Claude runs -->
 		<Border Name="agent.host" Class="chip-cyan" Padding="8,2" Slot.VAlign="Center" Visibility="Collapsed">
 			<Label Name="agent.host.label" FontSize="11" Class="t-cyan">host</Label>
@@ -34,7 +34,7 @@
 		<Button Name="agent.model" Class="popup" Tooltip="Model (click to choose)">model</Button>
 		<Button Name="agent.mode" Class="popup" Tooltip="Permission mode (click to choose)">mode</Button>
 		<Button Name="agent.clips" Style="Flat" Tooltip="Session clips: what you kept of this session (Mod+Shift+Y)">📌</Button>
-		<Button Name="agent.terminal" Style="Flat" Tooltip="Continue this session in a terminal (claude --resume)"><Image Source="../icons/terminal.svg" TintText="true" Width="15" Height="15"/></Button>
+		<Button Name="agent.terminal" Style="Flat" Tooltip="Continue this session in a terminal, in its engine's own CLI (claude --resume, codex resume...)"><Image Source="../icons/terminal.svg" TintText="true" Width="15" Height="15"/></Button>
 	</HBox>
 	<Separator/>
 	<!-- the changes: docked as the right pane (pinned), else a drawer over the chat -->
@@ -50,20 +50,20 @@
 						Slot.HAlign="Fill" Slot.VAlign="Bottom" Slot.Padding="14,0,14,4">
 						<ListView Name="agent.mentions" MinHeight="150" MaxHeight="200"/>
 					</Border>
-					<!-- "/" at the start of the message: the engine's slash commands (claude/slash_picker) -->
+					<!-- "/" at the start of the message: the engine's slash commands (session/slash_picker) -->
 					<Border Name="agent.slash.box" Class="overlay" Padding="4" Visibility="Collapsed"
 						Slot.HAlign="Fill" Slot.VAlign="Bottom" Slot.Padding="14,0,14,4">
 						<ListView Name="agent.slash" MinHeight="150" MaxHeight="240"/>
 					</Border>
 				</Overlay>
-				<!-- what the session does now (claude/activity): its step, and the agents / commands it started.
+				<!-- what the session does now (session/activity): its step, and the agents / commands it started.
 				     Hidden when nothing runs and nothing was started. -->
 				<!-- who works now: the teammates' presence bubbles, right under the conversation -->
 				<!-- the plan, as a checklist the main teammate holds up while it works -->
 				<VBox Name="agent.plan.chat" Visibility="Collapsed" Slot.Padding="14,4,14,0"/>
 				<VBox Name="agent.presence" Spacing="2" Visibility="Collapsed" Slot.Padding="14,4,14,0"/>
 				<VBox Name="agent.activity" Visibility="Collapsed" Spacing="4" Slot.Padding="14,4,14,0">
-					<!-- the plan Claude keeps (TodoWrite / TaskCreate / TaskUpdate): its steps and where it is -->
+					<!-- the plan the session keeps (Claude Code: TodoWrite / TaskCreate / TaskUpdate; ACP: its plan): its steps and where it is -->
 					<Border Name="agent.plan.box" Class="plate" Padding="4" Visibility="Collapsed">
 						<ScrollBox MaxHeight="240">
 							<VBox Name="agent.plan" Spacing="0"/>
@@ -79,7 +79,7 @@
 						<Label Name="agent.activity.spin" Class="t-violet" FontSize="13" Slot.VAlign="Center">◐</Label>
 						<Label Name="agent.activity.text" FontSize="12" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
 						<Label Name="agent.activity.meta" Class="dim" Slot.VAlign="Center" Wrap="false"/>
-						<Button Name="agent.activity.plan" Style="Flat" Visibility="Collapsed" Tooltip="Claude's plan for this task: its steps, done and to do (click: show / hide)">
+						<Button Name="agent.activity.plan" Style="Flat" Visibility="Collapsed" Tooltip="The agent's plan for this task: its steps, done and to do (click: show / hide)">
 							<Label Name="agent.activity.plan.label" FontSize="11" Class="t-cyan">plan</Label>
 						</Button>
 						<Button Name="agent.activity.tasks" Style="Flat" Visibility="Collapsed" Tooltip="The bots and background commands this session started (click: show / hide)">
@@ -99,7 +99,7 @@
 					<WrapBox Name="agent.attachments" Spacing="6" Visibility="Collapsed"/>
 					<HBox Spacing="6">
 						<Button Name="agent.mention" Style="Flat" Tooltip="Mention a file (@path): the list of the workspace's files, the open ones first. Files dropped here are mentioned too; images are attached">@ file</Button>
-						<Button Name="agent.builds" Style="Flat" Tooltip="Builds and tests Claude ran in this session: their errors open the file at the line (Mod+Shift+B: every session)">Builds</Button>
+						<Button Name="agent.builds" Style="Flat" Tooltip="Builds and tests the agent ran in this session: their errors open the file at the line (Mod+Shift+B: every session)">Builds</Button>
 						<Label Name="agent.hint" Class="dim" TextAlign="Right" Slot.VAlign="Center" Slot.Fill="1">Enter to send · Shift+Enter new line · Esc stops</Label>
 						<Button Name="agent.stop" Style="Flat" Tooltip="Stop the turn (Esc)">Stop</Button>
 						<Button Name="agent.send" Style="Primary" Tooltip="Send (Enter)">Send</Button>
@@ -126,7 +126,7 @@
 				<VBox Name="agent.ai.pane" Slot.Fill="1" Spacing="6" Slot.Padding="16,2,16,6">
 					<!-- AI CHANGES: what the session's own tools changed (its transcript), whatever git says -->
 					<HBox Spacing="6" Slot.Padding="4,4,0,0">
-						<Button Name="agent.ai.toggle" Style="Flat" Tooltip="What Claude's own edits changed in this session, from its transcript: commits, pushes and branch switches do not hide them"><Label Name="agent.ai.toggle.label" Class="section">▾ AI CHANGES</Label></Button>
+						<Button Name="agent.ai.toggle" Style="Flat" Tooltip="What the agent's own edits changed in this session, from its transcript: commits, pushes and branch switches do not hide them"><Label Name="agent.ai.toggle.label" Class="section">▾ AI CHANGES</Label></Button>
 						<Border Class="chip-violet" Padding="6,1" Slot.VAlign="Center">
 							<Label Name="agent.ai.count" Class="t-violet" FontSize="10">0</Label>
 						</Border>
@@ -137,8 +137,8 @@
 						<!-- the summary card: the stats and the actions -->
 						<Border Class="group" Padding="14,8,14,8">
 							<HBox Spacing="8">
-								<Label Name="agent.ai.stats" Class="muted" Wrap="true" Slot.Fill="1" Slot.VAlign="Center">No change by Claude yet</Label>
-								<Button Name="agent.ai.diff_all" Class="pill" Slot.VAlign="Center" Tooltip="One diff of everything Claude changed since the session started">Diff all</Button>
+								<Label Name="agent.ai.stats" Class="muted" Wrap="true" Slot.Fill="1" Slot.VAlign="Center">No change by the agent yet</Label>
+								<Button Name="agent.ai.diff_all" Class="pill" Slot.VAlign="Center" Tooltip="One diff of everything the agent changed since the session started">Diff all</Button>
 							</HBox>
 						</Border>
 						<Border Name="agent.ai.treebox" Class="group" Padding="4" Slot.Fill="1">
@@ -151,7 +151,7 @@
 				<VBox Name="agent.git.pane" Slot.Fill="1" Spacing="6" Slot.Padding="16,6,16,10">
 					<!-- GIT CHANGES: the repositories the session works in, against their base -->
 					<HBox Spacing="6" Slot.Padding="4,4,0,0">
-						<Button Name="agent.git.toggle" Style="Flat" Tooltip="Every change git sees in the places the session works in (yours, commands, Claude's)"><Label Name="agent.git.toggle.label" Class="section">▾ GIT CHANGES</Label></Button>
+						<Button Name="agent.git.toggle" Style="Flat" Tooltip="Every change git sees in the places the session works in (yours, commands, the agent's)"><Label Name="agent.git.toggle.label" Class="section">▾ GIT CHANGES</Label></Button>
 						<Border Class="chip-cyan" Padding="6,1" Slot.VAlign="Center">
 							<Label Name="agent.files.count" Class="t-cyan" FontSize="10">0</Label>
 						</Border>

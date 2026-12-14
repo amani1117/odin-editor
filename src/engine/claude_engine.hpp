@@ -1,5 +1,5 @@
 // Claude Code as the editor's engine: `claude -p` speaking stream-json (see
-// claude/agent_protocol.hpp), its transcripts in ~/.claude/projects, the user's agents /
+// session/agent_protocol.hpp), its transcripts in ~/.claude/projects, the user's agents /
 // skills / MCP servers, and the editor's plugin installed through `claude plugin`.
 #pragma once
 
@@ -15,13 +15,14 @@ namespace ed::engine {
 // answer becomes Event::Ready, a can_use_tool request Event::ApprovalRequest.
 class ClaudeEngineSession : public EngineSession {
 public:
-	ClaudeEngineSession();
+	// `profile`: its command, arguments and environment ([ai.engines.claude]; ODIN_CLAUDE_CMD wins)
+	explicit ClaudeEngineSession(EngineProfile profile = {});
 	~ClaudeEngineSession() override;
 
 	bool start(const StartParams& params) override;
 	bool running() const override;
 	void stop() override;
-	void send(const std::string& text, const std::vector<claude::ImageAttachment>& images) override;
+	void send(const std::string& text, const std::vector<session::ImageAttachment>& images) override;
 	void interrupt() override;
 	bool can_stop_task() const override { return true; }
 	void stop_task(const std::string& task_id) override;
@@ -83,7 +84,10 @@ public:
 	bool available() const override; // `claude` is on the PATH (looked up once)
 	std::unique_ptr<EngineSession> new_session() override;
 	const EngineProfile* profile_of() const override { return &profile_; }
-	void set_profile(const EngineProfile& profile) override { profile_ = profile; }
+	void set_profile(const EngineProfile& profile) override {
+		profile_ = profile;
+		available_ = -1; // its command may have changed: looked up again
+	}
 	const HistoryProvider& history() const override { return history_; }
 	const ConfigProvider& config() const override { return config_; }
 	Integration& integration() override { return integration_; }

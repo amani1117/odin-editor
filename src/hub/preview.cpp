@@ -1,8 +1,8 @@
 #include "hub/preview.hpp"
 
 #include "app/editor_app.hpp"
-#include "claude/agent_protocol.hpp"
-#include "claude/chat_view.hpp"
+#include "session/agent_protocol.hpp"
+#include "session/chat_view.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
 #include "core/raven.hpp"
@@ -59,8 +59,8 @@ bool Preview::build() {
 	for (Rid b : { browser_, as_text_, copy_ }) Rbutton_set_clicked_callback(b, &Preview::on_button, this);
 	Rtext_input_set_changed_callback(filter_, &Preview::on_filter, this);
 
-	conv_ = std::make_unique<claude::Conversation>();
-	view_ = std::make_unique<claude::ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
+	conv_ = std::make_unique<session::Conversation>();
+	view_ = std::make_unique<session::ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
 	view_->set_conversation(conv_.get());
 	view_->fold_steps = false;
 	view_->document = true;

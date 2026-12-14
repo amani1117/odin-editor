@@ -1,7 +1,7 @@
-// claude/usage_limit: a usage limit read from what Claude Code (or another engine) says, when to
+// session/usage_limit: a usage limit read from what Claude Code (or another engine) says, when to
 // resume, what to send; and a fake `claude` that hits the limit, driven the way a session tab
 // drives it (the process alive: a message on stdin; the process gone: --resume, then the message).
-#include "claude/usage_limit.hpp"
+#include "session/usage_limit.hpp"
 #include "core/json.hpp"
 #include "core/process.hpp"
 
@@ -44,7 +44,7 @@ int g_checks = 0;
 	} while (0)
 
 using namespace ed;
-using namespace ed::claude;
+using namespace ed::session;
 
 // the computer in São Paulo (UTC-3, no DST); a few zones known by name
 ZoneOffset fake_zones() {

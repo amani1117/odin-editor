@@ -60,6 +60,9 @@ public:
 	// from the window event hook: resize drags, Esc, clicks outside; R_TRUE when taken
 	static bool on_window_event(Rid window, const REvent& event);
 	static bool any_visible();
+	// Mod+W: closes the floating layer in front (a drawer of a view, the panel with the keyboard, else
+	// the last one raised, pinned or not); false when none is open (the tab closes then)
+	static bool close_front(Rid window);
 	// other floating layers (the changes drawer) that Esc closes before any panel: return true when closed
 	static void add_escape_hook(const void* owner, std::function<bool()> hook);
 	static void remove_escape_hook(const void* owner);
@@ -90,6 +93,8 @@ private:
 	float grab_x_ = 0.0f, grab_y_ = 0.0f, start_w_ = 0.0f, start_h_ = 0.0f;
 
 	static std::vector<ModalPanel*> all_;
+	static unsigned long long opened_seq_;
+	unsigned long long opened_at_ = 0; // the order panels were opened in (Mod+W closes the last)
 	static std::vector<std::pair<const void*, std::function<bool()>>> escape_hooks_;
 	static ModalPanel* resizing_;
 	static Rid backdrop_;

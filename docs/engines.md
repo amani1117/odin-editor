@@ -9,14 +9,16 @@ OpenCode and Kiro built in, others from `[ai.engines.<id>]` in `editor.toml`.
 | Where | What it does |
 |---|---|
 | Settings › AI | *Default engine* (`[ai] engine`): new sessions start on it. One card per engine: installed or not, where, its version, needs a login (with the install / login command and a Copy button), *Make Default*, *Configure* (command, arguments, environment, default model: `[ai.engines.<id>]`). *Check Again* looks again. |
-| New session (the **+** of AI SESSIONS, "AI: New Session...", the start screen's New) | a sheet: the engines as a segmented control (the default one picked; Tab / Shift+Tab cycle; `—` not installed, `⚠` needs a login), the status of the picked one, then the folder. "Codex: New Session..." and the like open it with that engine picked. |
-| A session's header | the engine pill (`Codex ▾`) next to the model and the permission mode. A session keeps its engine; the pill's menu has *Continue in <engine>…* for the others (also "AI: Continue This Session in Another Engine..."): a new session in the same folder, as the same bot, with a handoff of the conversation (`claude/handoff`: the first request, the latest exchanges, the files changed) drafted in its composer. It is never sent by itself. |
+| New session (the **+** of AI SESSIONS, "AI: New Session...", the start screen's New) | a sheet: *Runs on* the default engine (`[ai] engine`, never chosen here; *Change default…* opens Settings › AI) with its status (`—` not installed, `⚠` needs a login), then the folder. No command per engine. |
+| A session's header | the engine pill (`Codex ▾`) next to the model and the permission mode. A session keeps its engine; the pill's menu has *Continue in <engine>…* for the others (also "AI: Continue This Session in Another Engine..."): a new session in the same folder, as the same bot, with a handoff of the conversation (`session/handoff`: the first request, the latest exchanges, the files changed) drafted in its composer. It is never sent by itself. |
 | A bot | `engine: codex` in its frontmatter (the editor's own bots) or the bot form's *Engine* row (saved in `looks.json` for agents the editor did not write): a session started as that bot runs on it. A bot Claude Code delegates to inside a session (the Agent tool) still runs in that session. |
 
 The status bar and the composer name the engine: "✦ Codex idle", "Message Codex…" ("AI" when
-sessions of several engines are open). Claude Code's own features keep their name: the "Claude"
-panel and its plugin, `claude --resume` in a terminal (hidden for other engines), the resume
-picker of Claude Code's history.
+sessions of several engines are open). Claude Code's own features keep their name: its plugin
+(what feeds Live Bots with the Claude Code sessions of your terminals). "Continue in Terminal" runs the
+engine's own CLI on the session (`Engine::resume_command`, from the profile's `resume_args` with `{id}`:
+`claude --resume`, `codex resume`, `agy --conversation`, `kiro-cli chat --resume-id`, `opencode
+--session`); an engine without one (Gemini CLI: its `--resume` takes no id) has no Terminal action.
 
 What is installed is found once in the background (`engine/engine_detect`: `which`, the program's
 `--version`, whether a credential file or variable exists) and kept; the UI only reads it. Settings
@@ -89,9 +91,15 @@ file Odin did not make) says who it is there:
   (or `<name>/agent.md|agent.json`, also `.agent`, `_agents`), `~/.gemini/config/agents`; launched as
   `agy acp --agent <name>` (its `session/new` lists no agents among its modes or config options).
   OpenCode — `~/.config/opencode/agent/*.md`, `<repo>/.opencode/agent/*.md`, as the session's ACP
-  mode. Kiro — `~/.kiro/agents`, `<repo>/.kiro/agents`, as the mode (Auto also uses the `odin-<id>`
-  agent Odin publishes). Claude Code — `~/.claude/agents`, `<repo>/.claude/agents` (`--agent`).
+  mode. Kiro — `~/.kiro/agents`, `<repo>/.kiro/agents`, as the mode. Claude Code — `~/.claude/agents`,
+  `<repo>/.claude/agents` (`--agent`). The folders are each engine's `Setup::agent_dirs`; whether an
+  engine can run one of its agents is its profile's (`agent_args`, `agent_as_mode`, Claude Code).
   Codex and the Gemini CLI have no agents of their own: their bots always carry.
+- **Published bots**: Odin's own bots can be written into Kiro (`~/.kiro/agents/odin-<id>.json`),
+  Antigravity (`~/.gemini/config/agents/odin-<id>.md`: `name`, `description`, the prompt) and OpenCode
+  (`~/.config/opencode/agent/odin-<id>.md`: `description`, the prompt) when the user asks
+  (`Setup::publish_agents`; publishing again removes the `odin-*` files of bots no longer there). Auto then
+  runs the bot as its published `odin-<id>` agent; the user's agent lists leave those files out.
 - **Carried**: the first prompt of a new session starts with a `<bot name="…" from="…">` block —
   who it is, what it is for, its instructions (an Odin bot's whole prompt: tone, notes; a Claude
   agent file's body) and its tools in the engine's words ("You may only read files, search files.
@@ -130,9 +138,54 @@ step's `engine:`, `delegate`'s `engine`. An id nobody configured is reported wit
 |---|---|---|
 | `EngineSession` | one live session: `start` (new or resumed), `send` a turn (text + images), `interrupt`, `set_model`, `set_permission_mode`, `answer_permission`, `answer_questions`; hands the UI `engine::Event`s on the UI thread | `ClaudeEngineSession`: `claude -p` in stream-json, the reader thread, the handshake, control requests |
 | `HistoryProvider` | where the past sessions' transcripts are (per folder, all of them, a session's subagents) | `ClaudeHistory`: `~/.claude/projects` |
-| `ConfigProvider` | the user's agents, skills, MCP servers and setup text (the team and the workflow review read it) | `ClaudeConfig`: `~/.claude`, `.claude/agents`, plugins, `CLAUDE.md` |
+| `ConfigProvider` | the user's agents, skills, MCP servers and setup text (the team and the workflow review read it); every engine's answers come from its `engine::Setup` (`discover`, `setup_text`: the one place that knows its folders) | `ClaudeConfig`: `~/.claude`, `.claude/agents`, plugins, `CLAUDE.md` |
 | `Integration` | what the editor installs into the engine (plugin, hooks, its MCP server) and the events log its hooks write | `ClaudeIntegration`: `claude plugin …` |
 | `Engine` | id, display name, `available()`, `new_session()` and the three providers | `ClaudeEngine` (`"claude"`) |
+
+### What the team reads of an engine
+
+The team, Maestro's roster and the workflow review read **the engine in use**'s setup through
+`engine::setup_of(id)`; nothing team-side names an engine's folders. Each `Setup` answers:
+
+| Call | What | Claude Code | Codex | Antigravity | OpenCode | Kiro | Gemini CLI |
+|---|---|---|---|---|---|---|---|
+| `discover` | its agents as bots (`Teammate::origin` = its id), skills, MCP servers' names (no CLI run) | `~/.claude`, plugins, `.claude/agents` | skills, `config.toml`'s servers | its agents, skills, servers | its agents, servers | its agents, servers | servers |
+| `setup_text` | the workflow review's text | `CLAUDE.md` (+ imports), agents, skills, hooks, scripts | `$CODEX_HOME/AGENTS.md`, `AGENTS.md` | `~/.gemini/GEMINI.md`, `GEMINI.md`, `AGENTS.md` | `~/.config/opencode/AGENTS.md`, `AGENTS.md` | steering | `~/.gemini/GEMINI.md`, `GEMINI.md` |
+| `project_bots_dir` | where a project's bot made in Odin goes | `.claude/agents` | `.odin/agents` | `.odin/agents` | `.odin/agents` | `.kiro/agents` | `.odin/agents` |
+
+The profile (`engine_catalog`) says the rest, the same way for every engine: `instructions_files` (the
+files it reads itself: the flows carry the others' to it), `native_subagents` (Maestro on it hands work
+to its own agents with its own subagent tool: Claude Code, Antigravity, OpenCode, Kiro), `lists_skills`
+(it lists its skills to the model: a bot is told only the ones it relies on: Claude Code, Codex,
+Antigravity) and `model_aliases` (models that work whether listed or not, with their names: Claude
+Code's fable, opus, sonnet, haiku).
+
+## Engines window
+
+Each tool's own setup (MCP servers, skills, native agents, Odin's integration, the permission mode)
+is behind one class, `engine::Setup` (`src/engine/engine_setup.hpp`), with an implementation per
+engine (`engine::setup_of(id)`; a user's ACP agent gets the generic one: status, models,
+permissions). The Engines window ("AI: Engines…", `src/engine/engines_window.cpp`,
+`ui/panels/engines.xml`) shows a tab per engine with the same sections; the assistant's
+`engine_setup_get`, `engine_mcp_add`, `engine_mcp_remove` call the same class.
+
+| Engine | MCP servers listed from | Added / removed with | Agents | Skills | Integration |
+|---|---|---|---|---|---|
+| Claude Code | `~/.claude.json`, `.mcp.json`, plugins (the hub's reader) + the status sessions reported | `claude mcp add -s user\|project\|local -t … <name> [-e K=V…] -- <cmd> <args>` / `claude mcp remove -s <scope> <name>` | `.claude/agents` | the hub's list (user, project, plugins, Odin's) | the `odin` plugin |
+| Codex | `codex mcp list --json` | `codex mcp add <name> [--env K=V] -- <cmd> …` / `--url`; `codex mcp remove` | — | `$CODEX_HOME/skills` | Odin's MCP server via `codex mcp add odin -- <exe> --mcp` |
+| Antigravity | `~/.gemini/config/mcp_config.json` | `agy mcp add [--env K=V] [--type http] <name> -- <cmd> …`; `agy mcp remove` | `.agents/agents`, `~/.gemini/config/agents` | `~/.gemini/config/skills` | same, `agy mcp add` |
+| Kiro | `~/.kiro/settings/mcp.json`, `<project>/.kiro/settings/mcp.json` | `kiro-cli mcp add --name … --scope global\|workspace --command … --args=[…] [--env K=V]` / `--url`; `kiro-cli mcp remove` | `.kiro/agents` | — | same, `kiro-cli mcp add` |
+| OpenCode | `~/.config/opencode/opencode.json`, `<project>/opencode.json` (read only) | — (its `mcp add` is interactive) | `.opencode/agent(s)` | — | shown, not changed |
+| Gemini CLI (legacy) | `~/.gemini/settings.json`, `<project>/.gemini/settings.json` (read only) | — | — | — | shown, not changed |
+
+Rules: another tool's files are only READ (listing them needs no process and no health check of
+every server); a change goes through the tool's own CLI or is reported unsupported (the window
+hides the buttons, the tool says why). Environment values never leave the tool's file: only
+their names are listed. The permission mode is the editor's: `[ai.engines.<id>] permission_mode`
+in `editor.toml` (the editor's modes that map onto the engine's own; `bypassPermissions` is
+never offered as a default), applied to new sessions of that engine. Everything that reads or
+runs is on a worker (`run_async_slow`), when the window opens on a tab or on ↻ Refresh; nothing
+runs while it is closed. Tests: `tests/unit_engine_setup.cpp` with `tests/fakes/fake_mcp_cli.py`.
 
 ## Slash commands, MCP servers, sign-in, status (what an engine offers beyond turns)
 
@@ -159,7 +212,7 @@ composer's filter, MCP status mapping; tests in `tests/unit_engines.cpp`). Claud
 `/mcp` with a one-line summary, and refuses `/login`, `/permissions`, `/status`, `/resume`,
 `/plugin` ("isn't available in this environment"); `/agents` is removed. The editor maps those:
 /mcp → Connectors (`/mcp reconnect|enable|disable|auth <server>` through the control requests),
-/login → the sign-in, /permissions → Settings › Claude Code (approval rules), /agents → Team,
+/login → the sign-in, /permissions → Settings › Sessions (approval rules), /agents → Team,
 /plugin → Packs & templates, /config (no arguments) → Settings › AI, /model (no arguments) → the
 model popup, /resume → the session switcher, /status /cost /context /usage → the status sheet,
 /clear → a new session in the same folder (the CLI's own /clear swaps the session id). Anything
@@ -173,7 +226,7 @@ up to ten minutes until it connects. Tested with `tests/fakes/fake_claude_mcp.py
 
 `engine::Event` is what a session tells the UI. Two ways to produce them:
 
-- **`Line`**: one line of stream-json, as is. The conversation model (`claude::Conversation`)
+- **`Line`**: one line of stream-json, as is. The conversation model (`session::Conversation`)
   reads that format natively; Claude Code uses this path, so nothing is translated.
 - **Typed events**: `Init`, `Text`, `Thinking`, `ToolStarted` / `ToolFinished` (with `parent`
   for a subagent's steps), `TaskStarted` / `TaskProgress` / `TaskEnded` (background bots and
@@ -208,9 +261,7 @@ checks what the model makes of them (`test_engine_events` in `tests/unit_core.cp
 - The conversation model's native format is stream-json (other engines map onto it).
 - Reading a transcript file (`ai_changes`, `load_transcript`, the subagent viewer) parses
   Claude Code's `.jsonl` format; another engine's history would need its own reader.
-- The workflow review prompt and Maestro's instructions talk about Claude Code features
-  (agents, `CLAUDE.md`, the Agent tool).
-- The editor's plugin and its hooks (LIVE BOTS shows the editor's own sessions on every engine,
+- The editor's plugin and its hooks (Live Bots shows the editor's own sessions on every engine,
   but a session started by hand in a terminal only for Claude Code).
 
 ## ACP engines (Codex, Antigravity, OpenCode, Kiro...)
@@ -244,9 +295,48 @@ The session's lines (without the deltas) are its transcript, in Claude's `.jsonl
 AI CHANGES and the chat when it is opened again read it like a Claude transcript. Tool call ids
 are made unique per run (an agent numbers them again after a resume).
 
+An engine's own history, kept by its CLI outside the editor, is listed too where the editor can
+read it (`HistoryProvider::native()`: a root and a format): Codex's rollouts
+(`$CODEX_HOME/sessions/<y>/<m>/<d>/rollout-*.jsonl`, read only; `session/session_index`'s
+`codex_rollout_meta` / `scan_native`, indexed like the others). Opening one writes a copy in the
+transcript shape above (prompts, answers, shell commands and their output) to `AcpHistory`'s path,
+then the session resumes there with `session/load` (codex-acp's session id is Codex's thread id); a
+session the editor already has a transcript of is listed once. Kiro and Antigravity keep theirs in
+databases: only the sessions run in Odin are listed for them.
+
 Not mapped (yet): ACP subagent sessions and terminals.
 
 Kiro's own files (`engine/kiro_model.*`, read only): agents (`~/.kiro/agents`, `.kiro/agents`, as
 the team's roster when Kiro is the default engine; with Codex, Gemini or OpenCode as the default the team stays Claude Code's agents), MCP servers (`settings/mcp.json`, in
 Connectors), steering, specs (the hub's Kiro tab). "Kiro: Publish the Team as Kiro Agents" writes
 `~/.kiro/agents/odin-<id>.json` (only those; the `custom-editor-<id>.json` files of before the rename are removed when the team is published again).
+
+## Switching engine (Mod+Alt+E)
+
+"AI: Switch Engine…" (`Mod+Alt+E`, or a click on the engine in the status bar) changes the engine
+in use, and **every session follows it in place** (`AgentView::follow_engine`): same tab, same name,
+the conversation stays on screen, only the engine behind it changes (`AgentSession::switch_engine`).
+The new engine gets the whole conversation (every request, answer and step; `session/handoff`
+`handoff_prompt`) unseen, before your next message; up to ~400 KB goes inline, a longer one is
+referenced in `<config>/handoffs/<time>-<key>.md` with its latest part inline (a copy is always
+written there). A session busy with a turn moves once the turn ends; a saved one moves when it is
+opened. A session run by a bot with an `engine:` of its own stays on that engine. Read back from a
+transcript (a restart), the handoff shows as one line, "Earlier on <engine>…", not as your message.
+*Continue in <engine>…* in a session's header switches the engine in use the same way.
+
+## Usage in the status bar
+
+The engine in the status bar (`✦ Claude`) is followed by the share of its plan's limit used
+(`· 50%`): amber from 80 %, red from 95 %, the window and its reset in the tooltip
+(`src/engine/engine_usage.*`). It is the **default engine's**, so switching the default
+(`Mod+Alt+E`) switches the number.
+
+| Engine | Where it comes from |
+|---|---|
+| Claude Code | `rate_limit_event` lines of its sessions' stream-json (`utilization` of the five-hour / seven-day windows, the warning threshold passed, 100 % when rejected) |
+| Codex | the last `rate_limits` (`used_percent` of the primary / secondary windows) of the newest rollout in `$CODEX_HOME/sessions`, read on a worker at most once a minute |
+| Others | nothing reported: no percentage |
+
+No credential is read and nothing is asked over the network; a window past its reset time shows
+nothing until the engine reports again.
+

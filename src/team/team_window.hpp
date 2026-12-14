@@ -2,7 +2,7 @@
 // who works now in the session in front, the decisions its teammates wrote, and the
 // team's good practices. And the bot form (team.new / Edit… / a card): name, role, what
 // it is for, its mascot in any color, tone, engine, model, persona, tools, where it is kept, instructions, with a
-// lint of the definition and "Draft with Claude".
+// lint of the definition and "Draft with AI".
 #pragma once
 
 #include "team/model_choices.hpp"
@@ -45,7 +45,7 @@ private:
 	team::Teammate read_form() const;
 	void update_preview();
 	void save_form();
-	void draft_with_claude();
+	void draft_with_ai();
 
 	struct Binding {
 		TeamWindow* self;
@@ -92,7 +92,7 @@ private:
 	Rid form_ = R_INVALID_ID, f_name_ = R_INVALID_ID, f_role_ = R_INVALID_ID, f_description_ = R_INVALID_ID, f_color_ = R_INVALID_ID;
 	Rid f_instructions_ = R_INVALID_ID, f_preview_ = R_INVALID_ID, f_lint_ = R_INVALID_ID, f_title_ = R_INVALID_ID, f_status_ = R_INVALID_ID;
 	Rid f_all_tools_ = R_INVALID_ID, f_engine_ = R_INVALID_ID, f_model_ = R_INVALID_ID, f_model_custom_ = R_INVALID_ID, f_model_state_ = R_INVALID_ID;
-	Rid f_engine_note_ = R_INVALID_ID, menu_ = R_INVALID_ID;
+	Rid f_engine_note_ = R_INVALID_ID, menu_ = R_INVALID_ID, f_skills_ = R_INVALID_ID, f_skills_note_ = R_INVALID_ID;
 	std::vector<std::string> menu_values_;
 	// the popups: a teammate's engine · model (its card, its Workflow row), a stage's, the agents a stage adds
 	Rid menu_begin(std::function<void(const std::string&)> pick);

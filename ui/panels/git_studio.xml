@@ -35,7 +35,7 @@
 		<HBox Spacing="8">
 			<Label Name="git.op.line" Class="t-amber" Wrap="true" Slot.Fill="1" Slot.VAlign="Center">Merge in progress</Label>
 			<Button Name="git.op.resolve" Style="Primary" OnClicked="git.resolve" Tooltip="Open the next conflicted file in the resolver">Resolve…</Button>
-			<Button Name="git.op.claude" Class="pill" OnClicked="git.ask_claude" Tooltip="Write a request in the Claude session's composer: resolve these conflicts and stage them">Ask Claude</Button>
+			<Button Name="git.op.claude" Class="pill" OnClicked="git.ask_claude" Tooltip="Write a request in the AI session's composer: resolve these conflicts and stage them">Ask the Agent</Button>
 			<Button Name="git.op.continue" Class="pill" OnClicked="git.merge_continue" Tooltip="Commit the merge / go on with the rebase or cherry-pick (every conflict resolved)">Continue</Button>
 			<Button Name="git.op.abort" Style="Flat" Class="danger" OnClicked="git.merge_abort" Tooltip="Back to the state before it started">Abort</Button>
 		</HBox>

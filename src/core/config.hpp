@@ -73,13 +73,14 @@ struct Config {
 	// [ai] stall_minutes: a session that works with no word from it for that long is said to be stalled (0: never)
 	int ai_stall_minutes = 10;
 	// [ai] auto_resume: a session stopped by a usage limit goes on by itself once the limit resets
-	// (claude/usage_limit); resume_message: what it is told then ("" the default)
+	// (session/usage_limit); resume_message: what it is told then ("" the default)
 	bool ai_auto_resume = true;
 	std::string ai_resume_message;
 	// [ai.engines.<id>]: a built-in engine changed (codex, gemini, opencode, kiro; claude: its model)
 	// or an agent of the user's that speaks the Agent Client Protocol (engine/engine_catalog.hpp)
 	struct AiEngine {
 		std::string id, name, command, model;
+		std::string permission_mode; // the mode new sessions on it start in ("" the engine's default)
 		std::vector<std::string> args, env;
 		bool has_args = false, has_env = false, has_client_fs = false, client_fs = false;
 	};
@@ -90,19 +91,20 @@ struct Config {
 	bool ligatures = true; // [font] ligatures: the OpenType contextual forms of the font (Fira Code -> != ===)
 	int max_file_size_kb = 16 * 1024;
 	int max_index_entries = 300000; // files and folders the workspace index keeps
-	// [claude] show_in_explorer: the explorer's "Claude" group (the projects sessions work in)
+	// [sessions] show_in_explorer (the older [claude] read too): the explorer's sessions group (the projects sessions work in)
 	bool claude_show_in_explorer = true;
 	// [review] base_branches: what a branch / worktree is compared with in the Changes of a
 	// session (the newest merge-base wins); "origin/release/*" takes the highest version
 	std::vector<std::string> review_base_branches = { "origin/master", "origin/main", "origin/develop",
 		"origin/release/*", "origin/HEAD" };
 	// [builds] patterns: the commands of Claude that are builds or tests ("go build|test", "mvn",
-	// "gradlew"...: claude/builds.hpp); empty: the built-in list
+	// "gradlew"...: session/builds.hpp); empty: the built-in list
 	std::vector<std::string> build_patterns;
 	// [team] orchestrator: "auto" (the review of the user's setup decides), "claude-md" (Maestro
 	// follows the user's own CLAUDE.md workflow), "maestro" (the editor's Maestro and its rules)
 	std::string team_orchestrator = "auto";
-	// [team] review_model: the model that reviews the user's setup once (a cheap one)
+	// [team] review_model: the model that reviews the user's setup once (a cheap one). Claude Code only
+	// (the review runs on the default engine): another engine answers with its cheapest (engine_quick Tier::Cheap)
 	std::string team_review_model = "haiku";
 	// [flows] max_parallel: delegated teammates / flow steps running at once (docs/flows.md); more wait in a queue
 	int flows_max_parallel = 3;
@@ -119,7 +121,8 @@ struct Config {
 	bool routines_background = true;
 	std::vector<LspServerConfig> lsp_servers;
 	std::vector<PanelConfig> panels;
-	// [claude] integration_panel: the LIVE AGENTS panel fed by the editor's Claude Code plugin (and its own sessions)
+	// [sessions] integration_panel (the older [claude] read too): the Live Bots panel fed by the editor's
+	// own sessions (every engine, every window) and Claude Code's Odin plugin hooks
 	bool claude_integration_panel = true;
 	// [sidebar] order / hidden: the sidebar's panels, in the user's order, and the ones hidden
 	// (workspace/sidebar_layout.hpp; Settings › Sidebar)

@@ -33,7 +33,7 @@ class GlobalSearch;
 class Palette;
 class Git;
 class TerminalPanel;
-class ClaudeSessions;
+class Sessions;
 class Team;
 class EditorBridge;
 class CrashSheet;
@@ -44,6 +44,8 @@ class RunCenter;
 class ContainersCenter;
 class CiCenter;
 class Hub;
+class EnginesWindow;
+class EngineSwitcher;
 class Account;
 class AccountDrawer;
 class Assistant;
@@ -93,7 +95,7 @@ public:
 	Palette& palette() { return *palette_; }
 	Git& git() { return *git_; }
 	TerminalPanel& terminal() { return *terminal_; }
-	ClaudeSessions& claude() { return *claude_; }
+	Sessions& sessions() { return *sessions_; }
 	Team& team() { return *team_; }
 	LspManager& lsp() { return *lsp_; }
 	Debugger& debugger() { return *debugger_; }
@@ -101,6 +103,8 @@ public:
 	ContainersCenter& containers() { return *containers_; }
 	CiCenter& ci() { return *ci_; }
 	Hub& hub() { return *hub_; }
+	EnginesWindow& engines() { return *engines_; }
+	EngineSwitcher& engine_switcher() { return *engine_switcher_; }
 	Assistant& assistant() { return *assistant_; }
 	Account& account() { return *account_; }
 	Inbox& inbox() { return *inbox_; }
@@ -179,7 +183,7 @@ private:
 	std::unique_ptr<Palette> palette_;
 	std::unique_ptr<Git> git_;
 	std::unique_ptr<TerminalPanel> terminal_;
-	std::unique_ptr<ClaudeSessions> claude_;
+	std::unique_ptr<Sessions> sessions_;
 	std::unique_ptr<Team> team_;
 	std::unique_ptr<LspManager> lsp_;
 	std::unique_ptr<Debugger> debugger_;
@@ -187,6 +191,8 @@ private:
 	std::unique_ptr<ContainersCenter> containers_;
 	std::unique_ptr<CiCenter> ci_;
 	std::unique_ptr<Hub> hub_;
+	std::unique_ptr<EnginesWindow> engines_;
+	std::unique_ptr<EngineSwitcher> engine_switcher_;
 	std::unique_ptr<Account> account_;
 	std::unique_ptr<AccountDrawer> account_drawer_; // the toolbar's avatar and the Account drawer
 	std::unique_ptr<Assistant> assistant_; // the Odin Assistant: a chat about the app (src/assistant)

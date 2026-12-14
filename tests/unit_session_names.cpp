@@ -1,9 +1,9 @@
-// Session names (claude/claude_model): titles derived from a first prompt (mentions, attachments,
+// Session names (session/session_model): titles derived from a first prompt (mentions, attachments,
 // code blocks, Markdown, long prompts, pt-BR with accents), the precedence of the user's name over
 // the engine's over the derived one, Claude Code's own title lines in a transcript (read through
 // the session index), and the names kept in sessions.tsv across a restart (old files too).
-#include "claude/claude_model.hpp"
-#include "claude/session_index.hpp"
+#include "session/session_model.hpp"
+#include "session/session_index.hpp"
 #include "core/files.hpp"
 
 #include <cstdio>
@@ -36,7 +36,7 @@ int g_checks = 0;
 	} while (0)
 
 using namespace ed;
-using namespace ed::claude;
+using namespace ed::session;
 namespace fs = std::filesystem;
 
 const std::string kEllipsis = "\xE2\x80\xA6";

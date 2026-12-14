@@ -2,7 +2,7 @@
 #include "core/signals.hpp"
 
 #include "app/editor_app.hpp"
-#include "claude/builds.hpp"
+#include "session/builds.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
@@ -606,7 +606,7 @@ void ContainersCenter::logs(const std::string& name, int tail, int since_seconds
 		if (!r.started) out = "docker could not be started.\n";
 		else if (r.exit_code != 0 && r.out.empty()) out = r.err.empty() ? std::string("docker logs failed.\n") : r.err;
 		else {
-			const std::string text = claude::strip_ansi(r.out + r.err);
+			const std::string text = session::strip_ansi(r.out + r.err);
 			std::vector<std::string> kept;
 			size_t start = 0;
 			while (start < text.size()) {
@@ -677,14 +677,14 @@ void ContainersCenter::append(std::string_view chunk) {
 		if (nl == std::string::npos) break;
 		std::string line = partial_.substr(start, nl - start);
 		if (!line.empty() && line.back() == '\r') line.pop_back();
-		line = run::without_timestamp(claude::strip_ansi(line));
+		line = run::without_timestamp(session::strip_ansi(line));
 		log_bytes_ += line.size() + 1;
 		lines_.push_back({ t, std::move(line) });
 		start = nl + 1;
 	}
 	partial_.erase(0, start);
 	if (partial_.size() > 64 * 1024) {
-		lines_.push_back({ t, claude::strip_ansi(partial_) });
+		lines_.push_back({ t, session::strip_ansi(partial_) });
 		log_bytes_ += partial_.size();
 		partial_.clear();
 	}

@@ -67,7 +67,7 @@ public:
 	void click_bot(const std::string& id);
 
 	std::function<Face(const flow::Node& node)> face_of;
-	std::function<std::string(const std::string& engine)> engine_name;
+	std::function<std::string(const std::string& engine)> engine_name; // "": the engine in use
 	std::function<void(const std::string& id)> on_select;
 	std::function<void(const std::string& id)> on_open;
 	std::function<void(const std::string& id)> on_bot_open;  // a double click on a bot of the strip

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Session clips (src/claude/clips_modal.cpp): what was kept of a Claude session, newest first.
+  Session clips (src/session/clips_modal.cpp): what was kept of an AI session (any engine), newest first.
   Up / Down move, Enter copies, Delete removes, Esc closes.
 -->
 <VBox Spacing="8" Slot.Padding="12,6,12,10">
@@ -8,7 +8,7 @@
 		<TextInput Name="clips.filter" Placeholder="Filter clips…" Slot.Fill="1"/>
 		<Button Name="clips.add" Style="Flat" Tooltip="Type or paste a clip">Add clip…</Button>
 	</HBox>
-	<Label Name="clips.empty" Class="dim" Wrap="true" Visibility="Collapsed">No clips in this session yet. In the chat: hover a message and click 📌, or right-click → Save to Clips (a selection, a message or a code block). In a file: select text and Mod+Alt+C. Claude can also save some for you (its save_clip tool): ask it.</Label>
+	<Label Name="clips.empty" Class="dim" Wrap="true" Visibility="Collapsed">No clips in this session yet. In the chat: hover a message and click 📌, or right-click → Save to Clips (a selection, a message or a code block). In a file: select text and Mod+Alt+C. The agent can also save some for you (its save_clip tool): ask it.</Label>
 	<ListView Name="clips.list" Slot.Fill="2"/>
 	<!-- the selected clip, whole -->
 	<Border Class="plate" Padding="8" Slot.Fill="1">

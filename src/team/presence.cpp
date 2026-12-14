@@ -7,8 +7,8 @@ namespace ed::team {
 
 namespace {
 
-using claude::Activity;
-using claude::SideTask;
+using session::Activity;
+using session::SideTask;
 
 std::string task_key(const SideTask& t) { return t.tool_use_id.empty() ? t.task_id : t.tool_use_id; }
 
@@ -24,7 +24,7 @@ std::string with_time(std::string text, double since, double now) {
 
 } // namespace
 
-std::vector<std::string> running_ids(const claude::Activity& activity) {
+std::vector<std::string> running_ids(const session::Activity& activity) {
 	std::vector<std::string> out;
 	for (const SideTask& t : activity.tasks()) {
 		if (t.state == SideTask::State::Running) out.push_back(task_key(t));
@@ -32,7 +32,7 @@ std::vector<std::string> running_ids(const claude::Activity& activity) {
 	return out;
 }
 
-std::vector<Presence> presence(const claude::Activity& activity, const std::vector<Teammate>& team, const Teammate& main, double now) {
+std::vector<Presence> presence(const session::Activity& activity, const std::vector<Teammate>& team, const Teammate& main, double now) {
 	std::vector<Presence> out;
 	// the side work first: whom the main one may be waiting on
 	std::vector<Presence> side;
@@ -109,7 +109,7 @@ std::vector<Presence> presence(const claude::Activity& activity, const std::vect
 	return out;
 }
 
-std::vector<Presence> ended(const claude::Activity& activity, const std::vector<Teammate>& team, const Teammate& main,
+std::vector<Presence> ended(const session::Activity& activity, const std::vector<Teammate>& team, const Teammate& main,
 	const std::vector<std::string>& running_before) {
 	std::vector<Presence> out;
 	for (const SideTask& t : activity.tasks()) {

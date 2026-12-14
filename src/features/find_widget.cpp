@@ -1,5 +1,5 @@
 #include "features/find_widget.hpp"
-#include "claude/chat_view.hpp"
+#include "session/chat_view.hpp"
 
 #include "app/editor_app.hpp"
 #include "editor/document_manager.hpp"
@@ -82,7 +82,7 @@ FindTarget* FindWidget::target() {
 	// a diff / merge pane with the keyboard
 	if (LinePane* pane = LinePane::focused()) return pane;
 	// a Claude conversation with the keyboard (a session tab, the agent viewer)
-	if (claude::ChatView* chat = claude::ChatView::focused()) return chat;
+	if (session::ChatView* chat = session::ChatView::focused()) return chat;
 	// else what the active tab shows: a document, or a view holding panes
 	DocumentManager& docs = app_.docs();
 	const Pane& pane = docs.pane(docs.active_pane());
@@ -94,9 +94,9 @@ FindTarget* FindWidget::target() {
 	}
 	if (content != R_INVALID_ID) {
 		// a session tab (its message box has the keyboard): its conversation
-		if (claude::ChatView* chat = claude::ChatView::inside(content)) return chat;
+		if (session::ChatView* chat = session::ChatView::inside(content)) return chat;
 		// the pane searched last, when it is in that tab; else its first one
-		if (highlighted_ && highlighted_ != doc_target_.get() && !claude::ChatView::alive(highlighted_) && LinePane::alive(static_cast<LinePane*>(highlighted_)) &&
+		if (highlighted_ && highlighted_ != doc_target_.get() && !session::ChatView::alive(highlighted_) && LinePane::alive(static_cast<LinePane*>(highlighted_)) &&
 			static_cast<LinePane*>(highlighted_)->inside(content))
 			return highlighted_;
 		if (LinePane* inside = LinePane::first_inside(content)) return inside;
@@ -297,7 +297,7 @@ void FindWidget::refresh_highlights() {
 	// the one that showed matches before, when it is another (and still there)
 	if (highlighted_ && (highlighted_ != t || (t && highlighted_id_ != t->find_id()))) {
 		const bool alive = highlighted_ == doc_target_.get() ? (doc_target_->doc && Rwidget_is_valid(highlighted_id_) && app_.docs().find_editor(highlighted_id_))
-			: claude::ChatView::alive(highlighted_)            ? true
+			: session::ChatView::alive(highlighted_)            ? true
 															 : LinePane::alive(static_cast<LinePane*>(highlighted_));
 		if (alive) {
 			if (highlighted_ == doc_target_.get()) Rtext_editor_set_highlights(highlighted_id_, nullptr, 0, 0, 0, 0, 0);

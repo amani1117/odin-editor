@@ -1,8 +1,9 @@
 // External panels in the explorer's sidebar: each [[panels]] of editor.toml is
 // a section drawn from a JSON file another program writes (panels/panel_model.hpp),
-// with actions that run its command (+ <action id> <item id>). Plus LIVE AGENTS (it was
-// "Claude"): the sessions running outside this window, on every engine, fed by the editor's
-// Claude Code plugin and the editor's own sessions (panels/claude_integration.hpp); the ones
+// with actions that run its command (+ <action id> <item id>). Plus LIVE BOTS (it was
+// "Claude"): the sessions running outside this window, fed by the editor's own sessions (every
+// engine, every window) and, for Claude Code in a terminal, its Odin plugin's hooks
+// (panels/claude_integration.hpp); the ones
 // AI SESSIONS lists already (this workspace's) are left out. A panel the user hides
 // (Settings › Sidebar) is neither watched nor read.
 // Files are watched (core/file_watcher), re-read on a worker ~200 ms after the
@@ -37,10 +38,16 @@ public:
 	// expands the next item waiting for the user, across the panels
 	void next_attention();
 	int attention_total() const;
-	// a remote target connected (docs/remote.md): the editor's Claude Code plugin there, with the
-	// local rules (offered once per host, updated quietly once per version)
+	// a remote target connected (docs/remote.md): Odin's integration for the engine in use there
+	// (Claude Code: its plugin, updated quietly once per version; Codex, Antigravity, Kiro: Odin's
+	// MCP server through their CLI), with the local rules (offered once per host and engine)
 	void offer_remote_integration(const std::string& target_key);
-	void install_remote_integration(const std::string& target_key, bool quiet);
+	// `engine`: "" the engine in use
+	void install_remote_integration(const std::string& target_key, bool quiet, const std::string& engine = {});
+	// Odin's integration in an engine ("" the engine in use) through engine::setup_of(id): Claude
+	// Code's plugin, the others' Odin MCP server (and the editor's skills where the engine has them)
+	void install_integration(const std::string& engine = {});
+	void uninstall_integration(const std::string& engine = {});
 	// a panel shown / hidden in the sidebar (its section id: "live", "panel.<id>"): its file watched and read, or not
 	void set_active(const std::string& section, bool active);
 
@@ -85,10 +92,10 @@ private:
 	void show_output(const std::string& title, const std::string& text);
 	std::string source_of(const Panel& p) const;
 	static std::string section_of(const Panel& p); // its id in the sidebar ("live", "panel.<id>")
-	void install_integration();
 	void update_integration_quietly();
-	void uninstall_integration();
 	void offer_integration();
+	// the engine in use, when Odin has an integration for it and it is installed here
+	bool integration_offerable() const;
 	static void on_clicked(Rid button, void* user_data);
 
 	std::vector<std::unique_ptr<Panel>> panels_;

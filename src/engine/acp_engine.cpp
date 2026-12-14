@@ -1,11 +1,12 @@
 #include "engine/acp_engine.hpp"
 #include "core/brand.hpp"
 
-#include "claude/attachments.hpp"
+#include "session/attachments.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
 #include "core/raven.hpp"
 #include "engine/acp_protocol.hpp"
+#include "engine/engine_setup.hpp"
 #include "engine/kiro_model.hpp"
 #include "engine/slash_commands.hpp"
 #include "remote/host.hpp"
@@ -13,6 +14,7 @@
 #include "team/workflow.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <format>
 
 namespace ed::engine {
@@ -72,10 +74,7 @@ void AcpEngineSession::Impl::append_transcript(std::vector<std::string>& lines) 
 	for (std::string& l : pending_transcript) text += l + "\n";
 	pending_transcript.clear();
 	for (const std::string& l : lines) text += l + "\n";
-	if (std::FILE* f = std::fopen(file.string().c_str(), "ab")) {
-		std::fwrite(text.data(), 1, text.size(), f);
-		std::fclose(f);
-	}
+	files::append(file, text);
 }
 
 void AcpEngineSession::Impl::apply(acp::Out& out) {
@@ -131,7 +130,7 @@ bool AcpEngineSession::start(const StartParams& params) {
 			if (inbox->scheduled) return;
 			inbox->scheduled = true;
 		}
-		post_ui([impl, alive] {
+		post_events([impl, alive] {
 			if (const auto a = alive.lock(); a && *a) impl->drain();
 		});
 	};
@@ -255,9 +254,9 @@ void AcpEngineSession::stop() {
 	if (impl_->process) impl_->process->terminate();
 }
 
-void AcpEngineSession::send(const std::string& text, const std::vector<claude::ImageAttachment>& images) {
+void AcpEngineSession::send(const std::string& text, const std::vector<session::ImageAttachment>& images) {
 	std::vector<std::pair<std::string, std::string>> encoded;
-	for (const claude::ImageAttachment& image : images) encoded.emplace_back(image.media_type, claude::base64(image.data));
+	for (const session::ImageAttachment& image : images) encoded.emplace_back(image.media_type, session::base64(image.data));
 	acp::Out out;
 	impl_->client.prompt(text, encoded, out);
 	impl_->apply(out);
@@ -325,40 +324,37 @@ fs::path AcpHistory::transcript(const fs::path& cwd, const std::string& id) cons
 fs::path AcpHistory::subagents_dir(const fs::path& session_transcript) const {
 	return session_transcript.parent_path() / session_transcript.stem() / "subagents";
 }
+NativeHistory AcpHistory::native() const {
+	NativeHistory h;
+	if (id_ != "codex") return h;
+	const char* codex_home = std::getenv("CODEX_HOME");
+	const fs::path base = codex_home && *codex_home ? fs::path(codex_home) : files::home() / ".codex";
+	if (base.empty()) return h;
+	h.root = base / "sessions";
+	h.format = "codex-rollout";
+	return h;
+}
 
-fs::path AcpConfig::config_dir(const fs::path& home) const { return kiro_ ? kiro::kiro_dir(home) : fs::path(); }
+// what the user configured for it: its engine::Setup's (its own agents, skills, MCP servers, instructions)
+fs::path AcpConfig::config_dir(const fs::path& home) const { return setup_of(id_)->config_dir(home); }
 
-team::ClaudeSetup AcpConfig::discover(const fs::path& home, const std::vector<fs::path>& project_roots) const {
-	team::ClaudeSetup setup;
-	if (!kiro_) return setup;
-	const fs::path dir = kiro::kiro_dir(home);
-	setup.agents = kiro::agents(dir, project_roots);
-	for (const kiro::McpEntry& m : kiro::mcp_servers(dir, project_roots)) {
-		if (!m.disabled) setup.mcp_servers.push_back(m.scope == "kiro" ? m.name : m.name + " (project)");
-	}
-	return setup;
+team::EngineSetup AcpConfig::discover(const fs::path& home, const std::vector<fs::path>& project_roots) const {
+	SetupContext ctx = default_context(project_roots, {});
+	ctx.home = home;
+	return setup_of(id_)->discover(ctx);
 }
 
 team::SetupText AcpConfig::setup_text(const fs::path& home, const std::vector<fs::path>& project_roots) const {
-	team::SetupText out;
-	if (!kiro_) return out;
-	const fs::path dir = kiro::kiro_dir(home);
-	for (const kiro::Steering& s : kiro::steering(dir, project_roots)) {
-		std::string text;
-		if (!files::read(s.file, text)) continue;
-		out.text += std::format("## Kiro steering ({}): {}\n\n{}\n\n", s.scope, s.name, text.substr(0, 8000));
-		if (out.text.size() > 60000) break;
-	}
-	for (const team::Teammate& a : kiro::agents(dir, project_roots)) out.text += std::format("- agent {}: {}\n", a.id, a.description);
-	out.hash = std::to_string(std::hash<std::string>{}(out.text));
-	return out;
+	SetupContext ctx = default_context(project_roots, {});
+	ctx.home = home;
+	return setup_of(id_)->setup_text(ctx);
 }
 
 // ---------------------------------------------------------------------------
 //  Engine, profiles
 // ---------------------------------------------------------------------------
 
-AcpEngine::AcpEngine(AcpProfile profile) : profile_(std::move(profile)), history_(profile_.id), config_(profile_.kiro) {}
+AcpEngine::AcpEngine(AcpProfile profile) : profile_(std::move(profile)), history_(profile_.id), config_(profile_.id) {}
 
 bool AcpEngine::available() const {
 	std::lock_guard lock(mutex_);

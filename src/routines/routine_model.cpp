@@ -6,6 +6,7 @@
 #include <cctype>
 #include <ctime>
 #include <format>
+#include <system_error>
 
 namespace ed::routines {
 
@@ -443,6 +444,19 @@ std::vector<Routine> templates() {
 	d.mode = "run";
 	t.push_back(d);
 	return t;
+}
+
+std::filesystem::path project_file_new(const std::filesystem::path& root) { return root / ".odin" / "routines.toml"; }
+
+std::filesystem::path project_file_legacy(const std::filesystem::path& root) { return root / ".claude" / "editor-routines.toml"; }
+
+std::filesystem::path project_file(const std::filesystem::path& root) {
+	std::error_code ec;
+	const std::filesystem::path now = project_file_new(root);
+	if (std::filesystem::exists(now, ec)) return now;
+	const std::filesystem::path before = project_file_legacy(root);
+	if (std::filesystem::exists(before, ec)) return before;
+	return now;
 }
 
 } // namespace ed::routines

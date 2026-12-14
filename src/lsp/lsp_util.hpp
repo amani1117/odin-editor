@@ -66,6 +66,11 @@ private:
 	std::vector<size_t> starts_;
 };
 
+// A place from the server's index on `word`: when its line no longer has the word there (the
+// server indexed the file before an edit moved its lines: a file not open in the editor), the
+// nearest line within `reach` that has it as a whole word, at that column; else `pos` as it is.
+LineColumn settle_on_word(const LineSource& lines, LineColumn pos, std::string_view word, int reach = 12);
+
 // Mod+click on a declaration itself: the answer to textDocument/definition (Location |
 // Location[] | LocationLink[]) has a place on this line of this file that covers this byte column
 bool definition_is_here(const Json& result, const fs::path& here, int line, int column, std::string_view line_text, bool utf8);

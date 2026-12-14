@@ -39,6 +39,7 @@
 	<Style Widget="Label" Class="drawer-title" Text="#1D1D1F" FontSize="19"/>
 	<Style Widget="Label" Class="group-title" Text="#636366" FontSize="11.5"/>
 	<Style Class="card" Background="#FFFFFF" Panel="#FFFFFF" BorderColor="#E5E5EA" BorderWidth="1" CornerRadius="12"/>
+	<Style Class="card selected" Background="#E5F0FF" Panel="#E5F0FF" BorderColor="#007AFF73" BorderWidth="1" CornerRadius="12"/>
 	<Style Class="card-dim" Background="#1D1D1F08" Panel="#1D1D1F08" BorderColor="#E5E5EA" BorderWidth="1" CornerRadius="10"/>
 	<Style Class="card-unresolved" Background="#FFFFFF" Panel="#FFFFFF" BorderColor="#C76A008C" BorderWidth="1" CornerRadius="12"/>
 	<Style Class="hoverbar" Background="#FFFFFF" Panel="#FFFFFF" BorderColor="#D1D1D6" BorderWidth="1" CornerRadius="7" ShadowColor="#00000024" ShadowSize="8"/>
@@ -102,6 +103,16 @@
 	<Style Widget="Button" Class="ai" Background="#AF52DE1A" BorderColor="#AF52DE66" Foreground="#AF52DE"/>
 	<Style Widget="Button" Class="ai" State="Hovered" Background="#AF52DE2E" Foreground="#AF52DE"/>
 	<Style Widget="Button" Class="danger" Background="#D700151A" BorderColor="#D7001566" Foreground="#D70015"/>
+	<Style Widget="Button" Class="t-cyan" Foreground="#007AFF"/>
+	<Style Widget="Button" Class="t-violet" Foreground="#AF52DE"/>
+	<Style Widget="Button" Class="t-emerald" Foreground="#248A3D"/>
+	<Style Widget="Button" Class="t-amber" Foreground="#C76A00"/>
+	<Style Widget="Button" Class="t-red" Foreground="#D70015"/>
+	<Style Widget="Button" Class="t-cyan" State="Flat" Foreground="#007AFF"/>
+	<Style Widget="Button" Class="t-violet" State="Flat" Foreground="#AF52DE"/>
+	<Style Widget="Button" Class="t-emerald" State="Flat" Foreground="#248A3D"/>
+	<Style Widget="Button" Class="t-amber" State="Flat" Foreground="#C76A00"/>
+	<Style Widget="Button" Class="t-red" State="Flat" Foreground="#D70015"/>
 
 	<!-- fields: white (or recessed) with a hairline, the accent ring when focused -->
 	<Style Widget="TextInput" Background="#FFFFFF" BorderColor="#D1D1D6" BorderWidth="1" CornerRadius="6"/>

@@ -26,11 +26,11 @@ std::vector<fs::path> files_in(const fs::path& dir, std::string_view ext) {
 	std::vector<fs::path> out;
 	std::error_code error;
 	if (!fs::is_directory(dir, error)) return out;
-	for (const auto& e : fs::directory_iterator(dir, error)) {
+	for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
 		std::error_code ec;
-		if (!e.is_regular_file(ec)) continue;
-		const std::string name = e.path().filename().string();
-		if (e.path().extension() == ext && !name.ends_with(".memory.md")) out.push_back(e.path());
+		if (!it->is_regular_file(ec)) continue;
+		const std::string name = it->path().filename().string();
+		if (it->path().extension() == ext && !name.ends_with(".memory.md")) out.push_back(it->path());
 	}
 	std::sort(out.begin(), out.end());
 	return out;
@@ -40,9 +40,9 @@ std::vector<fs::path> dirs_in(const fs::path& dir) {
 	std::vector<fs::path> out;
 	std::error_code error;
 	if (!fs::is_directory(dir, error)) return out;
-	for (const auto& e : fs::directory_iterator(dir, error)) {
+	for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
 		std::error_code ec;
-		if (e.is_directory(ec)) out.push_back(e.path());
+		if (it->is_directory(ec)) out.push_back(it->path());
 	}
 	std::sort(out.begin(), out.end());
 	return out;
@@ -89,6 +89,7 @@ void agents_from(const fs::path& dir, Scope scope, const std::string& plugin, st
 		t->file = file;
 		t->scope = scope;
 		t->plugin = plugin;
+		t->origin = "claude";
 		if (!plugin.empty()) t->id = plugin + ":" + t->id;
 		if (t->emoji.empty()) t->emoji = "\xE2\x9C\xA8";
 		out.push_back(std::move(*t));
@@ -107,8 +108,8 @@ fs::path claude_json(const fs::path& home) {
 	return home / ".claude.json";
 }
 
-ClaudeSetup discover(const fs::path& dir, const fs::path& json_file, const std::vector<fs::path>& project_roots, std::string_view own_plugin) {
-	ClaudeSetup setup;
+EngineSetup discover(const fs::path& dir, const fs::path& json_file, const std::vector<fs::path>& project_roots, std::string_view own_plugin) {
+	EngineSetup setup;
 	std::vector<Teammate> plugin_agents, user_agents, project_agents;
 	// the plugins installed and enabled (settings.json enabledPlugins; listed and not disabled)
 	std::set<std::string> mcp;
@@ -194,14 +195,34 @@ Look assign_look(std::string_view id, const std::vector<Look>& taken) {
 }
 
 std::string maestro_section(const std::vector<Teammate>& roster, const std::vector<Skill>& skills, const std::vector<std::string>& mcp_servers,
-	std::string_view prefix) {
-	constexpr size_t kAgents = 60, kSkills = 50, kDescription = 220;
-	std::string out = "## Your team\nDelegate with the Agent tool, subagent_type = the name in backticks, exactly.\n";
+	std::string_view prefix, const std::vector<EngineSkills>& engines, const RosterFor& on) {
+	constexpr size_t kAgents = 60, kSkills = 50, kEngineSkills = 30, kDescription = 220;
+	const bool claude = on.session_engine == "claude";
+	// the session's engine delegates to its own agents natively (the roster's user / project agents are its own
+	// when the team reads its configuration)
+	const bool native = !claude && on.native_subagents;
+	const bool own_agents = native && on.config_engine == on.session_engine;
+	// each engine's skills; `skills` are those of the engine whose configuration the team reads
+	std::vector<EngineSkills> by_engine = engines;
+	if (const auto it = std::find_if(by_engine.begin(), by_engine.end(), [&](const EngineSkills& e) { return e.engine == on.config_engine; }); it != by_engine.end()) {
+		if (!skills.empty()) it->skills = skills;
+	} else if (!skills.empty()) {
+		by_engine.push_back({ on.config_engine, on.config_name, skills });
+	}
+	// a bot with no engine of its own runs on the session's engine
+	auto engine_of = [&](const Teammate& t) { return t.engine.empty() ? on.session_engine : t.engine; };
+	std::string out = claude ? "## Your team\nDelegate with the Agent tool, subagent_type = the name in backticks, exactly.\n"
+		: own_agents ? std::format("## Your team\nThe user's and the project's agents below are {}'s own: hand work to them with your own subagent tool, "
+								   "by the name in backticks. Any other bot: the editor's `delegate` MCP tool, teammate = the name in backticks, exactly.\n",
+						 on.session_name)
+					 : "## Your team\nDelegate with the editor's `delegate` MCP tool, teammate = the name in backticks, exactly.\n";
 	struct Group {
-		const char* title;
+		std::string title;
 		std::vector<const Teammate*> list;
 	};
-	Group groups[] = { { "The user's own agents (~/.claude/agents)", {} }, { "This project's agents (.claude/agents)", {} },
+	const std::string user_dir = on.user_agents.empty() ? std::format("~/{}/agents", on.config_folder) : on.user_agents;
+	const std::string project_dir = on.project_agents.empty() ? std::format("{}/agents", on.config_folder) : on.project_agents;
+	Group groups[] = { { std::format("The user's own agents ({})", user_dir), {} }, { std::format("This project's agents ({})", project_dir), {} },
 		{ "From the user's plugins", {} }, { "The editor's bots", {} } };
 	size_t listed = 0, left = 0;
 	for (const Teammate& t : roster) {
@@ -223,19 +244,47 @@ std::string maestro_section(const std::vector<Teammate>& roster, const std::vect
 		out += std::format("\n### {}\n", g.title);
 		for (const Teammate* t : g.list) {
 			const std::string name = editor_own(*t) ? std::string(prefix) + t->id : t->id;
+			std::vector<std::string> meta;
+			if (!t->engine.empty()) meta.push_back("engine: " + t->engine);
+			if (!t->model.empty()) meta.push_back("model: " + t->model);
+			if (!t->skills.empty()) meta.push_back("skills: " + declared_skills_text(*t, skills_of(by_engine, engine_of(*t))));
 			std::string runs;
-			if (!t->engine.empty() || !t->model.empty())
-				runs = std::format(" [{}{}{}]", t->engine.empty() ? std::string() : "engine: " + t->engine, !t->engine.empty() && !t->model.empty() ? ", " : "",
-					t->model.empty() ? std::string() : "model: " + t->model);
+			for (const std::string& m : meta) runs += (runs.empty() ? " [" : ", ") + m;
+			if (!runs.empty()) runs += "]";
 			out += std::format("- `{}` {}{}{}: {}\n", name, t->emoji.empty() ? "" : t->emoji + " ", t->name, runs, cut(t->description, kDescription));
 		}
 	}
 	if (listed == 0) out += "\n(no bot yet besides you: do the work yourself and offer to draft bots for the recurring parts)\n";
-	if (left > 0) out += std::format("\n…and {} more bots (Claude Code lists them all to you as agents).\n", left);
-	if (!skills.empty()) {
-		out += "\n## The user's skills (Skill tool)\n";
-		for (size_t i = 0; i < skills.size() && i < kSkills; ++i) out += std::format("- {}: {}\n", skills[i].name, cut(skills[i].description, 160));
-		if (skills.size() > kSkills) out += std::format("…and {} more.\n", skills.size() - kSkills);
+	if (left > 0)
+		out += claude ? std::format("\n…and {} more bots (Claude Code lists them all to you as agents).\n", left)
+					  : std::format("\n…and {} more bots (team_list lists them all).\n", left);
+	// skills by engine: the session's (yours and its bots'), then each other engine an enabled bot runs on
+	std::vector<std::string> used;
+	for (const Teammate& t : roster) {
+		const std::string e = engine_of(t);
+		if (t.enabled && !t.orchestrator && e != on.session_engine && std::find(used.begin(), used.end(), e) == used.end()) used.push_back(e);
+	}
+	auto list = [&](const std::vector<Skill>& of, size_t max) {
+		for (size_t i = 0; i < of.size() && i < max; ++i) out += std::format("- {}: {}\n", of[i].name, cut(of[i].description, 160));
+		if (of.size() > max) out += std::format("…and {} more.\n", of.size() - max);
+	};
+	const EngineSkills* mine = skills_of(by_engine, on.session_engine);
+	const bool own = mine && !mine->skills.empty();
+	const bool others = std::any_of(used.begin(), used.end(), [&](const std::string& e) { return skills_of(by_engine, e) != nullptr; });
+	if (own || others) {
+		out += "\n## Skills by engine\nSkills are per engine: a bot uses only its own engine's (a skill it declares that its engine lacks is marked \"not on\").\n";
+		if (own) {
+			const std::string& name = mine->name.empty() ? on.session_name : mine->name;
+			out += std::format("\n### {}: you and bots on {}{}\n", name, name, claude ? " (Skill tool)" : "");
+			list(mine->skills, kSkills);
+		}
+		for (const std::string& e : used) {
+			const EngineSkills* there = skills_of(by_engine, e);
+			if (!there) continue;
+			out += std::format("\n### {}: bots on {} can use (not you)\n", there->name, there->name);
+			if (there->skills.empty()) out += "(none installed)\n";
+			list(there->skills, kEngineSkills);
+		}
 	}
 	if (!mcp_servers.empty()) {
 		out += "\n## MCP servers the user has\n";
@@ -243,31 +292,41 @@ std::string maestro_section(const std::vector<Teammate>& roster, const std::vect
 		for (const auto& m : mcp_servers) names += (names.empty() ? "" : ", ") + m;
 		out += names + "\n";
 	}
-	out += delegation_section(roster, prefix);
-	out += "\nThe user's CLAUDE.md files, permissions and output style are Claude Code's own settings, already in effect: follow them; "
-		   "they are not repeated here.\n";
+	out += delegation_section(roster, prefix, on);
+	if (claude)
+		out += "\nThe user's CLAUDE.md files, permissions and output style are Claude Code's own settings, already in effect: follow them; "
+			   "they are not repeated here.\n";
+	else if (!on.instructions.empty() && on.instructions != "CLAUDE.md")
+		out += std::format("\nThe user's {} files are {}'s own instructions, already in effect: follow them; they are not repeated here.\n",
+			on.instructions, on.session_name);
 	return out;
 }
 
-std::string delegation_section(const std::vector<Teammate>& roster, std::string_view prefix) {
+std::string delegation_section(const std::vector<Teammate>& roster, std::string_view prefix, const RosterFor& on) {
+	const bool claude = on.session_engine == "claude";
+	const bool native = !claude && on.native_subagents;
 	std::vector<const Teammate*> other;
 	for (const Teammate& t : roster) {
-		if (t.enabled && !t.orchestrator && !t.engine.empty() && t.engine != "claude") other.push_back(&t);
+		if (t.enabled && !t.orchestrator && !t.engine.empty() && t.engine != on.session_engine) other.push_back(&t);
 	}
-	std::string out = "\n## Delegating across engines (the editor's MCP tools)\n"
-					  "- Same engine as you (Claude Code): prefer your native Agent tool; it is cheaper and shares your context.\n"
-					  "- Another engine or model (a bot marked [engine: ...], or the user asks for Codex, Gemini, a model like astra): call "
-					  "`delegate` {teammate, task, context?, files?, wait?, engine?, model?}. The bot runs as its own headless session on its "
-					  "engine in your folder, the user sees it as that bot's bubble and in the flow graph, and you get its report back "
-					  "(files changed, cost, its STATUS line). Give it a self-contained task and a short context (decisions, constraints), "
-					  "never your whole transcript; it reads the code itself. wait=false returns an id: delegation_status / delegation_result / "
-					  "delegation_cancel.\n"
-					  "- Several engines on the same task (two plans, a dual review): delegate to each (wait=false), then compare the reports; or "
-					  "`run_flow` a flow the user has (.odin/flows/*.yml; run_flow without a name lists them: feature, compare-plans, dual-review, bugfix).\n"
-					  "- Read the STATUS line of each report and act on it as the user's workflow says.\n"
-					  "- Talking to a bot (a question, a file to look at) or lining work up for it: `message_agent` {to, text, "
-					  "expect_reply?} (its running session gets it, else its queue starts one), `reply` {message_id, text}, `inbox_agent`; "
-					  "`queue_task` {to, task, priority?, after?} and `queue_status`. Keep such conversations short: they are limited.\n";
+	std::string out = "\n## Delegating across engines (the editor's MCP tools)\n";
+	out += claude ? "- Same engine as you (Claude Code): prefer your native Agent tool; it is cheaper and shares your context.\n"
+		: native  ? std::format("- One of {}'s own agents: prefer your own subagent tool; it is cheaper and shares your context. Any other bot "
+								"with no engine of its own runs on yours ({}): `delegate` it without `engine`.\n",
+						on.session_name, on.session_name)
+				  : std::format("- A bot with no engine of its own runs on yours ({}): `delegate` it without `engine`.\n", on.session_name);
+	out += "- Another engine or model (a bot marked [engine: ...], or the user asks for Codex, Gemini, a model like astra): call "
+		   "`delegate` {teammate, task, context?, files?, wait?, engine?, model?}. The bot runs as its own headless session on its "
+		   "engine in your folder, the user sees it as that bot's bubble and in the flow graph, and you get its report back "
+		   "(files changed, cost, its STATUS line). Give it a self-contained task and a short context (decisions, constraints), "
+		   "never your whole transcript; it reads the code itself. wait=false returns an id: delegation_status / delegation_result / "
+		   "delegation_cancel.\n"
+		   "- Several engines on the same task (two plans, a dual review): delegate to each (wait=false), then compare the reports; or "
+		   "`run_flow` a flow the user has (.odin/flows/*.yml; run_flow without a name lists them: feature, compare-plans, dual-review, bugfix).\n"
+		   "- Read the STATUS line of each report and act on it as the user's workflow says.\n"
+		   "- Talking to a bot (a question, a file to look at) or lining work up for it: `message_agent` {to, text, "
+		   "expect_reply?} (its running session gets it, else its queue starts one), `reply` {message_id, text}, `inbox_agent`; "
+		   "`queue_task` {to, task, priority?, after?} and `queue_status`. Keep such conversations short: they are limited.\n";
 	if (!other.empty()) {
 		out += "Bots on other engines:";
 		for (size_t i = 0; i < other.size() && i < 20; ++i) {

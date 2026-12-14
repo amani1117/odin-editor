@@ -24,10 +24,12 @@ std::vector<fs::path> files_in(const fs::path& dir, std::initializer_list<std::s
 	std::vector<fs::path> out;
 	std::error_code ec;
 	if (!fs::is_directory(dir, ec)) return out;
-	for (const auto& entry : fs::directory_iterator(dir, ec)) {
-		if (!entry.is_regular_file(ec)) continue;
-		const std::string ext = entry.path().extension().string();
-		if (std::find(extensions.begin(), extensions.end(), ext) != extensions.end()) out.push_back(entry.path());
+	// increment(ec): an entry that cannot be read ends the listing, never throws
+	for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+		std::error_code fe;
+		if (!it->is_regular_file(fe)) continue;
+		const std::string ext = it->path().extension().string();
+		if (std::find(extensions.begin(), extensions.end(), ext) != extensions.end()) out.push_back(it->path());
 	}
 	std::sort(out.begin(), out.end());
 	return out;
@@ -109,6 +111,7 @@ std::vector<team::Teammate> agents(const fs::path& dir, const std::vector<fs::pa
 			auto t = parse_agent(f, text);
 			if (!t || !seen.insert(t->id).second) continue; // a project's agent wins over the user's of that name
 			t->scope = scope;
+			t->origin = "kiro";
 			out.push_back(std::move(*t));
 		}
 	};
@@ -233,9 +236,11 @@ std::vector<Spec> specs(const std::vector<fs::path>& project_roots) {
 		std::error_code ec;
 		if (!fs::is_directory(base, ec)) continue;
 		std::vector<fs::path> dirs;
-		for (const auto& entry : fs::directory_iterator(base, ec)) {
-			if (entry.is_directory(ec)) dirs.push_back(entry.path());
+		for (fs::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
+			std::error_code de;
+			if (it->is_directory(de)) dirs.push_back(it->path());
 		}
+		ec.clear();
 		std::sort(dirs.begin(), dirs.end());
 		for (const fs::path& d : dirs) {
 			Spec s;

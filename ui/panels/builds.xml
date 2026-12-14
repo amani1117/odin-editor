@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Builds and tests Claude ran (src/claude/build_center.cpp), in a modal: newest first,
+  Builds and tests the AI sessions ran (any engine) (src/session/build_center.cpp), in a modal: newest first,
   a session's or all sessions'. The selected one: its errors (Enter / double click opens
   the file at the line) and its output.
 -->
@@ -12,7 +12,7 @@
 	<ListView Name="builds.list" MinHeight="110" MaxHeight="210"/>
 	<HBox Spacing="8">
 		<Label Name="builds.title" Class="section" Slot.VAlign="Center" Slot.Fill="1"/>
-		<Button Name="builds.stop" Class="danger" Visibility="Collapsed" Tooltip="Stop this command (Claude Code's stop_task): the rest of the session goes on">Stop</Button>
+		<Button Name="builds.stop" Class="danger" Visibility="Collapsed" Tooltip="Stop this command (the engine's stop_task): the rest of the session goes on">Stop</Button>
 		<Button Name="builds.copy" Style="Flat" Tooltip="Copy the output">Copy output</Button>
 	</HBox>
 	<ListView Name="builds.errors" MaxHeight="130" Visibility="Collapsed"/>

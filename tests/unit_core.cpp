@@ -9,21 +9,22 @@
 #include "core/json.hpp"
 #include "core/toml_edit.hpp"
 #include "core/process.hpp"
+#include "engine/engine_quick.hpp"
 #include "git/git_model.hpp"
 #include "git/merge3.hpp"
-#include "claude/agent_protocol.hpp"
-#include "claude/chat_search.hpp"
-#include "claude/attachments.hpp"
-#include "claude/ai_changes.hpp"
-#include "claude/claude_model.hpp"
-#include "claude/session_index.hpp"
-#include "claude/session_workspace.hpp"
-#include "claude/clips.hpp"
-#include "claude/link_parse.hpp"
-#include "claude/text_fit.hpp"
-#include "claude/markdown.hpp"
-#include "claude/agent_summary.hpp"
-#include "claude/skill_use.hpp"
+#include "session/agent_protocol.hpp"
+#include "session/chat_search.hpp"
+#include "session/attachments.hpp"
+#include "session/ai_changes.hpp"
+#include "session/session_model.hpp"
+#include "session/session_index.hpp"
+#include "session/session_workspace.hpp"
+#include "session/clips.hpp"
+#include "session/link_parse.hpp"
+#include "session/text_fit.hpp"
+#include "session/markdown.hpp"
+#include "session/agent_summary.hpp"
+#include "session/skill_use.hpp"
 #include "lsp/lsp_util.hpp"
 #include <format>
 #include "panels/panel_model.hpp"
@@ -117,6 +118,17 @@ void test_config(const ed::fs::path& dir) {
 		CHECK(config.lsp_servers[0].languages.size() == 2);
 		CHECK(!config.lsp_servers[1].enabled);
 	}
+	// [sessions] (Settings › Sessions); the older [claude] is still read, [sessions] wins
+	const ed::fs::path sessions = dir / "sessions.toml";
+	CHECK(ed::files::write(sessions, "[sessions]\nintegration_panel = false\n[claude]\nintegration_panel = true\nshow_in_explorer = false\n"));
+	ed::Config migrated;
+	migrated.load_file(sessions);
+	CHECK(!migrated.claude_integration_panel); // [sessions] before [claude] still wins
+	CHECK(!migrated.claude_show_in_explorer);  // only in [claude]: kept
+	CHECK(ed::files::write(sessions, "[claude]\nshow_in_explorer = false\n[sessions]\nshow_in_explorer = true\n"));
+	ed::Config both;
+	both.load_file(sessions);
+	CHECK(both.claude_show_in_explorer && both.claude_integration_panel);
 	// a missing file changes nothing
 	ed::Config untouched;
 	untouched.load_file(dir / "missing.toml");
@@ -195,7 +207,7 @@ void test_json_skipping() {
 }
 
 void test_session_index(const ed::fs::path& root) {
-	using namespace ed::claude;
+	using namespace ed::session;
 	namespace fs = ed::fs;
 	// where a tail cut anywhere starts: the first prompt line (not tool results, not a subagent's)
 	const std::string tail = std::string("t\":\"x\"}\n") +
@@ -247,6 +259,94 @@ void test_session_index(const ed::fs::path& root) {
 		const auto found = index.scan(projects, &read);
 		CHECK(read == 1 && found.size() == 1 && found[0].title == "Fix the signup form");
 	}
+	{
+		// another engine's history names its folder as Claude Code does (acp-sessions/<engine>/-work-app):
+		// each keeps its own index file (one overwrote the other, and every scan read them all again)
+		const fs::path acp = root / "session-index" / "acp-sessions" / "codex" / "-work-app";
+		fs::create_directories(acp);
+		write(acp / "c1.jsonl", R"({"type":"user","message":{"content":"Refactor payments"},"cwd":"/work/app"})" "\n");
+		{
+			TranscriptIndex index(store);
+			index.scan(projects);
+			CHECK(index.scan(acp).size() == 1);
+		}
+		TranscriptIndex index(store);
+		const auto claude = index.cached(projects), codex = index.cached(acp);
+		CHECK(claude.size() == 1 && claude[0].id == "s2");
+		CHECK(codex.size() == 1 && codex[0].id == "c1");
+		size_t read = 0;
+		index.scan(projects, &read);
+		CHECK(read == 0);
+	}
+}
+
+// an engine's own history read only (Codex's rollouts): its id, folder and first prompt, the copy in
+// the editor's transcript shape, the native index (a temp folder, never the real ~/.codex)
+void test_native_history(const ed::fs::path& root) {
+	using namespace ed::session;
+	namespace fs = ed::fs;
+	const std::string id = "5973b6c0-94b8-487b-a530-2aeb6098ae0e";
+	const std::string rollout =
+		R"({"timestamp":"2026-12-01T10:00:00.000Z","type":"session_meta","payload":{"id":")" + id + R"(","timestamp":"2026-12-01T10:00:00Z","cwd":"/work/app","originator":"codex_cli_rs"}})" "\n"
+		R"({"timestamp":"2026-12-01T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>cwd</environment_context>"}]}})" "\n"
+		R"({"timestamp":"2026-12-01T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Add a dark mode"}]}})" "\n"
+		R"({"timestamp":"2026-12-01T10:00:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"Add a dark mode","kind":"plain"}})" "\n"
+		R"({"timestamp":"2026-12-01T10:00:02.000Z","type":"turn_context","payload":{"cwd":"/work/app","model":"gpt-5-codex"}})" "\n"
+		R"({"timestamp":"2026-12-01T10:00:03.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"ls\",\"-la\"]}","call_id":"call_1"}})" "\n"
+		R"({"timestamp":"2026-12-01T10:00:04.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"{\"output\":\"a.txt\\n\",\"metadata\":{}}"}})" "\n"
+		R"({"timestamp":"2026-12-01T10:00:05.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}]}})" "\n"
+		R"({"timestamp":"2026-12-01T10:00:05.000Z","type":"event_msg","payload":{"type":"agent_message","message":"Done."}})" "\n";
+	TranscriptMeta m;
+	CHECK(codex_rollout_meta(rollout, "rollout-2026-12-01T10-00-00-" + id, m));
+	CHECK(m.id == id && m.cwd == "/work/app" && m.title == "Add a dark mode");
+	// an older rollout without session_meta: the id from the file's name, the prompt from the items
+	TranscriptMeta old;
+	CHECK(codex_rollout_meta(R"({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Fix it"}]}})" "\n",
+		"rollout-2025-01-01T10-00-00-" + id, old));
+	CHECK(old.id == id && old.title == "Fix it");
+	TranscriptMeta none;
+	CHECK(!codex_rollout_meta(R"({"type":"user","message":{"content":"hi"}})" "\n", "x", none));
+	CHECK(native_transcript_file("codex-rollout", "rollout-1.jsonl") && !native_transcript_file("codex-rollout", "history.jsonl"));
+
+	// the copy: the init line, one prompt (the injected context left out), the command, its output, the answer
+	const auto lines = codex_rollout_transcript(rollout, id, "/work/app");
+	CHECK(lines.size() == 5);
+	if (lines.size() == 5) {
+		const auto init = ed::Json::parse(lines[0]);
+		CHECK(init && (*init)["subtype"].as_string() == "init" && (*init)["model"].as_string() == "gpt-5-codex" && (*init)["sessionId"].as_string() == id);
+		const auto user = ed::Json::parse(lines[1]);
+		CHECK(user && (*user)["type"].as_string() == "user" && (*user)["message"]["content"].items().front()["text"].as_string() == "Add a dark mode");
+		const auto tool = ed::Json::parse(lines[2]);
+		const ed::Json& use = (*tool)["message"]["content"].items().front();
+		CHECK(use["type"].as_string() == "tool_use" && use["name"].as_string() == "Bash" && use["input"]["command"].as_string() == "ls -la");
+		const auto result = ed::Json::parse(lines[3]);
+		CHECK(result && (*result)["message"]["content"].items().front()["content"].as_string() == "a.txt\n");
+		const auto answer = ed::Json::parse(lines[4]);
+		CHECK(answer && (*answer)["type"].as_string() == "assistant" && (*answer)["message"]["content"].items().front()["text"].as_string() == "Done.");
+		// the editor's own reader takes the copy as a transcript
+		CHECK(scan_transcript(lines[1] + "\n", 10).title == "Add a dark mode");
+	}
+
+	// the index of a native history: found a few folders deep, read once, others left out
+	const fs::path sessions = root / "native-history" / ".codex" / "sessions";
+	const fs::path day = sessions / "2026" / "12" / "01";
+	fs::create_directories(day);
+	CHECK(ed::files::write(day / ("rollout-2026-12-01T10-00-00-" + id + ".jsonl"), rollout));
+	CHECK(ed::files::write(day / "notes.jsonl", "{}\n"));
+	CHECK(ed::files::write(day / "rollout-broken.jsonl", "not json\n"));
+	const fs::path store = root / "native-history" / "store";
+	{
+		TranscriptIndex index(store);
+		size_t read = 0;
+		const auto found = index.scan_native(sessions, "codex-rollout", &read);
+		CHECK(read == 2 && found.size() == 1 && found[0].id == id && found[0].title == "Add a dark mode");
+		CHECK(found.size() == 1 && found[0].last == parse_iso_time("2026-12-01T10:00:05.000Z"));
+		index.scan_native(sessions, "codex-rollout", &read);
+		CHECK(read == 0);
+	}
+	TranscriptIndex again(store);
+	size_t read = 0;
+	CHECK(again.scan_native(sessions, "codex-rollout", &read).size() == 1 && read == 0); // from the index file
 }
 
 void test_json() {
@@ -487,8 +587,8 @@ void test_git_model() {
 
 // Claude Code's stream-json: deltas, whole messages, tools, approvals, the result
 void test_agent_protocol() {
-	using ed::claude::Block;
-	ed::claude::Conversation c;
+	using ed::session::Block;
+	ed::session::Conversation c;
 	auto feed = [&](const char* line) { return c.apply_line(line); };
 	CHECK(!feed(R"({"type":"system","subtype":"init","session_id":"s1","cwd":"/r","model":"claude-opus-5-5","permissionMode":"manual"})"));
 	CHECK(c.info().session_id == "s1" && c.info().cwd == "/r" && c.info().permission_mode == "manual");
@@ -513,14 +613,14 @@ void test_agent_protocol() {
 	// an approval card, answered with the input sent back
 	feed(R"({"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"/r/src/a.c"},"tool_use_id":"t1","permission_suggestions":[{"type":"setMode","mode":"acceptEdits"}]}})");
 	CHECK(c.approval_index("q1") == 3 && c.blocks()[3].tool_arg == "src/a.c");
-	const std::string allow = ed::claude::permission_response_line("q1", true, c.blocks()[3].input_json, c.blocks()[3].suggestions_json, true);
+	const std::string allow = ed::session::permission_response_line("q1", true, c.blocks()[3].input_json, c.blocks()[3].suggestions_json, true);
 	const auto parsed = ed::Json::parse(allow);
 	CHECK(parsed && (*parsed)["type"].as_string() == "control_response");
 	CHECK(parsed && (*parsed)["response"]["request_id"].as_string() == "q1");
 	CHECK(parsed && (*parsed)["response"]["response"]["behavior"].as_string() == "allow");
 	CHECK(parsed && (*parsed)["response"]["response"]["updatedInput"]["file_path"].as_string() == "/r/src/a.c");
 	CHECK(parsed && (*parsed)["response"]["response"]["updatedPermissions"].size() == 1);
-	const auto deny = ed::Json::parse(ed::claude::permission_response_line("q1", false, "{}", "", false));
+	const auto deny = ed::Json::parse(ed::session::permission_response_line("q1", false, "{}", "", false));
 	CHECK(deny && (*deny)["response"]["response"]["behavior"].as_string() == "deny" && !(*deny)["response"]["response"]["message"].as_string().empty());
 	// the tool's result: done, and files were touched
 	feed(R"({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok\nline 2"}]}})");
@@ -534,20 +634,20 @@ void test_agent_protocol() {
 	CHECK(c.blocks().back().text == "✓ Done · 2 turns · 12.4 s · $0.01 · 12.3k in / 845 out");
 	CHECK(c.blocks()[3].answer == Block::Answer::Expired);
 	// a transcript: the user's prompt is a plain string; meta and command lines are hidden
-	ed::claude::Conversation t;
+	ed::session::Conversation t;
 	t.apply_line(R"({"type":"user","message":{"role":"user","content":"<command-name>/clear</command-name>"}})");
 	t.apply_line(R"({"type":"user","isMeta":true,"message":{"role":"user","content":"Caveat: ..."}})");
 	t.apply_line(R"({"type":"user","message":{"role":"user","content":"hello"}})");
 	t.apply_line(R"({"type":"assistant","message":{"id":"x","content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"u","name":"Bash","input":{"command":"ls -la"}}]}})");
 	CHECK(t.size() == 3 && t.title() == "hello" && t.blocks()[2].tool_arg == "ls -la");
 	// stdin lines
-	const auto user = ed::Json::parse(ed::claude::user_message_line("say \"hi\"\n"));
+	const auto user = ed::Json::parse(ed::session::user_message_line("say \"hi\"\n"));
 	CHECK(user && (*user)["type"].as_string() == "user" && (*user)["message"]["content"].as_string() == "say \"hi\"\n");
-	const auto interrupt = ed::Json::parse(ed::claude::control_request_line("r9", ed::Json::object({ { "subtype", "interrupt" } })));
+	const auto interrupt = ed::Json::parse(ed::session::control_request_line("r9", ed::Json::object({ { "subtype", "interrupt" } })));
 	CHECK(interrupt && (*interrupt)["request_id"].as_string() == "r9" && (*interrupt)["request"]["subtype"].as_string() == "interrupt");
 	// numstat on the changes list
-	std::vector<ed::claude::ReviewFile> files = ed::claude::parse_changes(std::string("M\0a.c\0A\0b.c\0", 12), std::string("u.txt\0", 6));
-	ed::claude::apply_numstat(files, std::string("3\t1\ta.c\0-\t-\tb.c\0", 16));
+	std::vector<ed::session::ReviewFile> files = ed::session::parse_changes(std::string("M\0a.c\0A\0b.c\0", 12), std::string("u.txt\0", 6));
+	ed::session::apply_numstat(files, std::string("3\t1\ta.c\0-\t-\tb.c\0", 16));
 	CHECK(files.size() == 3);
 	for (const auto& f : files) {
 		if (f.path == "a.c") CHECK(f.added == 3 && f.removed == 1 && f.status == 'M');
@@ -621,7 +721,7 @@ void test_workspace(const ed::fs::path& dir) {
 
 // text fitting (a character = 1 unit) and the places a session touched
 void test_claude_layout() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	const Measure m = [](std::string_view s) {
 		float n = 0;
 		for (unsigned char c : s) n += (c & 0xC0) != 0x80 ? 1.0f : 0.0f; // one per UTF-8 character
@@ -758,6 +858,17 @@ void test_semantic_tokens() {
 void test_definition_is_here() {
 	const std::filesystem::path here = std::filesystem::temp_directory_path() / "acme" / "Acme.java";
 	const std::filesystem::path other = std::filesystem::temp_directory_path() / "acme" / "Other.java";
+	{
+		// a stale index: the place one line off still lands on the word; a right one stays
+		const ed::lsp::TextLines lines("#include <x>\n\nvoid AgentSession::set(int) {}\n\nint other;\n");
+		const auto moved = ed::lsp::settle_on_word(lines, { 1, 5 }, "AgentSession");
+		CHECK(moved.line == 2 && moved.column == 5);
+		const auto kept = ed::lsp::settle_on_word(lines, { 2, 5 }, "AgentSession");
+		CHECK(kept.line == 2 && kept.column == 5);
+		const auto none = ed::lsp::settle_on_word(lines, { 4, 0 }, "Missing");
+		CHECK(none.line == 4 && none.column == 0);
+		CHECK(ed::lsp::settle_on_word(lines, { 1, 0 }, "Agent").line == 1); // not a whole word: left alone
+	}
 	const std::string uri = ed::lsp::path_to_uri(here), other_uri = ed::lsp::path_to_uri(other);
 	const std::string line = "  static Object dao(String name) {";
 	auto loc = [](const std::string& u, int l, int from, int to) {
@@ -819,7 +930,7 @@ void test_remote_lsp_uris() {
 }
 
 void test_claude_history() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	// a fake disk for the decoder
 	const std::set<std::string> dirs = { "/Users", "/Users/me", "/Users/me/dev", "/Users/me/dev/c_custom_editor",
 		"/Users/me/dev/git-crab", "/Users/me/.config", "/Users/me/my app", "C:/Users", "C:/Users/me", "C:/Users/me/dev",
@@ -956,9 +1067,9 @@ void test_file_index(const ed::fs::path& dir) {
 	// git diff --raw --numstat -z, plus ls-files --others -z
 	const std::string raw = std::string(":100644 100644 aaa bbb M\0src/a.c\0:000000 100644 000 ccc A\0b.c\0:100644 000000 ddd 000 D\0old.c\0", 93) +
 		std::string("3\t1\tsrc/a.c\0" "5\t0\tb.c\0" "0\t9\told.c\0", 30);
-	const auto files = ed::claude::parse_raw_numstat(raw, std::string("new.txt\0", 8));
+	const auto files = ed::session::parse_raw_numstat(raw, std::string("new.txt\0", 8));
 	CHECK(files.size() == 4);
-	auto find = [&](const std::string& p) { return std::find_if(files.begin(), files.end(), [&](const ed::claude::ReviewFile& f) { return f.path == p; }); };
+	auto find = [&](const std::string& p) { return std::find_if(files.begin(), files.end(), [&](const ed::session::ReviewFile& f) { return f.path == p; }); };
 	CHECK(find("src/a.c") != files.end() && find("src/a.c")->status == 'M' && find("src/a.c")->added == 3 && find("src/a.c")->removed == 1);
 	CHECK(find("b.c") != files.end() && find("b.c")->status == 'A' && find("b.c")->added == 5);
 	CHECK(find("old.c") != files.end() && find("old.c")->status == 'D' && find("old.c")->removed == 9);
@@ -984,7 +1095,7 @@ void commit_line(const ed::fs::path& dir, const std::string& file, const std::st
 }
 
 void test_review(const ed::fs::path& dir) {
-	using namespace ed::claude;
+	using namespace ed::session;
 	// tab titles of a ticket's worktree
 	CHECK(folder_title("/w/worktrees/ISSUE-41111-integracao", { "/w/api" }) == "ISSUE-41111-integracao");
 	CHECK(folder_title("/w/api/", { "/w/api" }).empty()); // the workspace root: the prompt names it
@@ -1068,7 +1179,7 @@ void test_review(const ed::fs::path& dir) {
 
 
 void test_places(const ed::fs::path& dir) {
-	using namespace ed::claude;
+	using namespace ed::session;
 	namespace fs = ed::fs;
 	// labels: the branch first, cut in the middle; the repository, the kind and the base under it
 	const std::string long_branch = "fix/ISSUE-48434-make-the-very-long-branch-name-fit-integration";
@@ -1237,7 +1348,7 @@ void test_panels(const ed::fs::path& dir) {
 
 // one rule for every PLACE, Windows-style paths too; and the label's base is never cut
 void test_place_rule(const ed::fs::path& dir) {
-	using namespace ed::claude;
+	using namespace ed::session;
 	CHECK(same_folder("C:\\Users\\g\\worktrees\\", "c:/Users/g/worktrees"));
 	CHECK(same_folder("C:/Users/G", "c:\\users\\g") && !same_folder("C:/Users/g", "C:/Users/g/worktrees"));
 	PlaceFacts ok;
@@ -1318,7 +1429,7 @@ ed::fs::path fake_place(const ed::fs::path& dir, const ed::fs::path&) {
 }
 
 void test_session_workspace(const ed::fs::path& dir) {
-	using namespace ed::claude;
+	using namespace ed::session;
 	// the start screen: arguments open project mode, none the session picker
 	CHECK(start_mode({}) == StartMode::Picker);
 	CHECK(start_mode({ "--verbose" }) == StartMode::Picker);
@@ -1448,7 +1559,7 @@ ed::Json ai_patch(int old_start, int old_lines, int new_start, int new_lines, st
 
 // Windows sessions: paths written every way, CRLF files, worktrees made by the user's orchestrator
 void test_windows_worktrees(const ed::fs::path& dir) {
-	using namespace ed::claude;
+	using namespace ed::session;
 	using ed::files::windows_path;
 	CHECK(windows_path("/c/Users/g/worktrees/x") == "C:/Users/g/worktrees/x");
 	CHECK(windows_path("/mnt/d/src") == "D:/src");
@@ -1502,7 +1613,7 @@ void test_windows_worktrees(const ed::fs::path& dir) {
 	log.apply_line(ai_result("w3", "2026-01-01T00:00:03Z", ed::Json::object({ { "stdout", "/c/Users/g/worktrees/api/other  abc [x] worktree" } })));
 	CHECK(!has(log.printed_paths(), "/c/Users/g/worktrees/api/other"));
 	// saved places: the user's stay; the editor's come back only by work; an older session keeps none
-	using ed::claude::kept_saved_places;
+	using ed::session::kept_saved_places;
 	const std::vector<ed::fs::path> saved = { "/d/api", "/d/custom_editor", "/w/wt" };
 	const auto kept = kept_saved_places(saved, std::vector<ed::fs::path>{ "/d/custom_editor", "/w/wt" });
 	CHECK(kept.size() == 1 && kept[0] == ed::fs::path("/d/api"));
@@ -1519,7 +1630,7 @@ void test_windows_worktrees(const ed::fs::path& dir) {
 }
 
 void test_ai_changes() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	const std::string a = "/w/a.txt", b = "/w/b.txt", c = "/w/c.txt", d = "/w/d.txt";
 	AiChangeLog log;
 	// a: two edits, the first records the file before it: the baseline is that, not the second's
@@ -1590,7 +1701,7 @@ double g_fake_now = 1000.0;
 double fake_now() { return g_fake_now; }
 
 void test_image_previews() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	// sizes: shape kept, never larger, a 4:3 box when unknown, very long pictures cut
 	const Extent e = fit_extent(2880, 1800, 900.0f, 600.0f);
 	CHECK(std::fabs(e.width - 900.0f) < 0.5f && std::fabs(e.height - 562.5f) < 0.5f);
@@ -1621,13 +1732,13 @@ void test_image_previews() {
 }
 
 void test_tool_labels() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	auto J = [](const char* text) { return *ed::Json::parse(text); };
 	// a description wins
 	CHECK(tool_label("Bash", J(R"({"command":"cd /w; grep -n x a.cpp","description":"Locate summary line builders"})"), "/w") == "Locate summary line builders");
 	// cd dropped, flags dropped, paths below the session shown relative
 	CHECK(command_label("cd /w/proj; grep -n \"back as before\" /w/proj/src/a.cpp", "/w/proj") == "grep \"back as before\" src/a.cpp");
-	CHECK(command_label("cd /w && sed -n 1420,1440p src/claude/agent_view.cpp") == "sed 1420,1440p src/claude/agent_view.cpp");
+	CHECK(command_label("cd /w && sed -n 1420,1440p src/session/agent_view.cpp") == "sed 1420,1440p src/session/agent_view.cpp");
 	// a here-document to an interpreter
 	CHECK(command_label("cd /w; python3 - <<'EOF'\np='x'\nprint(p)\nEOF") == "python3 script");
 	CHECK(command_label("python3 -c 'print(1)'") == "python3 inline script");
@@ -1651,7 +1762,7 @@ void test_tool_labels() {
 }
 
 void test_tool_groups() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	auto tool = [](const char* id, Block::State st, const char* name = "Bash") {
 		Block b;
 		b.kind = Block::Kind::Tool;
@@ -1787,7 +1898,44 @@ void test_workflow() {
 	const Teammate maestro = builtin_team().front();
 	const std::string thin = adaptive_maestro_prompt(maestro, "## Your team\n- `planner`: produz o plano\n");
 	CHECK(thin.find("CLAUDE.md defines your workflow") != std::string::npos && thin.find("`planner`") != std::string::npos);
-	CHECK(thin.find("general-purpose, Explore, Plan") == std::string::npos); // no ban on the built-in agents
+	CHECK(thin.find("Never use the engine's built-in agents") == std::string::npos); // no ban on the built-in agents
+	CHECK(thin.find("does not load") == std::string::npos);                          // Claude Code loads its CLAUDE.md itself
+	// Kiro's setup followed by a Codex session: named as it is, read first
+	WorkflowOn kiro_codex;
+	kiro_codex.source = setup_source("kiro", "Kiro");
+	kiro_codex.config_engine = "kiro";
+	kiro_codex.session_engine = "codex";
+	kiro_codex.session_name = "Codex";
+	const std::string on_codex = adaptive_maestro_prompt(maestro, "## Your team\n", kiro_codex);
+	CHECK(on_codex.find("The user's Kiro steering defines your workflow") != std::string::npos && on_codex.find("CLAUDE.md") == std::string::npos);
+	CHECK(on_codex.find("main Codex session") != std::string::npos && on_codex.find("Codex does not load the user's Kiro steering") != std::string::npos);
+	CHECK(on_codex.find("Claude Code") == std::string::npos);
+	// the setup's source as the texts name it; the review and the heuristic name it too
+	CHECK(setup_source("claude") == "CLAUDE.md" && setup_source("kiro", "Kiro") == "Kiro steering" && setup_source("x", "Mine") == "Mine instructions");
+	// the instructions files the engine reads (its profile's): "AGENTS.md", "GEMINI.md or AGENTS.md"
+	CHECK(setup_source("codex", "Codex", { "AGENTS.md" }) == "AGENTS.md" && setup_source("agy", "Antigravity", { "GEMINI.md", "AGENTS.md" }) == "GEMINI.md or AGENTS.md");
+	{
+		// any engine's setup from its parts (engine::Setup::setup_text): instructions with their imports, agents, skills, servers
+		ed::fs::create_directories(home / ".codex", ec);
+		put(home / ".codex" / "AGENTS.md", "# Codex rules\nAlways test.\n@more.md\n");
+		put(home / ".codex" / "more.md", "Imported rule.\n");
+		SetupParts parts;
+		parts.instructions = { { "The user's global AGENTS.md", home / ".codex" / "AGENTS.md" }, { "Project AGENTS.md", proj / "AGENTS.md" } };
+		parts.agents = { { "writer", "Writes\ndocs" } };
+		parts.skills = { "lint" };
+		parts.mcp_servers = { "railway" };
+		const SetupText codex_setup = collect_parts(parts, home);
+		CHECK(codex_setup.text.find("## The user's global AGENTS.md") != std::string::npos && codex_setup.text.find("Imported rule.") != std::string::npos);
+		CHECK(codex_setup.text.find("- writer: Writes docs") != std::string::npos && codex_setup.text.find("lint") != std::string::npos);
+		CHECK(codex_setup.text.find("railway") != std::string::npos && codex_setup.text.find("Project AGENTS.md") == std::string::npos); // a missing file: nothing
+		CHECK(codex_setup.hash.size() == 16 && codex_setup.hash != setup.hash);
+	}
+	CHECK(review_instructions().find("Claude Code setup (their CLAUDE.md files") != std::string::npos);
+	const std::string kiro_review = review_instructions("Kiro", "Kiro steering");
+	CHECK(kiro_review.find("Kiro setup (their Kiro steering files") != std::string::npos && kiro_review.find("the language the Kiro steering is written in") != std::string::npos);
+	CHECK(kiro_review.find("CLAUDE.md") == std::string::npos && kiro_review.find("\"orchestrator\": \"claude-md\" or \"none\"") != std::string::npos);
+	CHECK(h.summary.find("Your CLAUDE.md runs its own orchestrator") == 0);
+	CHECK(heuristic_profile(setup.text, "Kiro steering").summary.find("Your Kiro steering runs its own orchestrator") == 0);
 	CHECK(thin.find("never run git commit") == std::string::npos);            // no git hand-off rule
 	CHECK(thin.find("ask_user") == std::string::npos);
 	CHECK(maestro.instructions.find("never run git commit") != std::string::npos); // the full Maestro keeps them
@@ -1865,6 +2013,55 @@ void test_claude_config() {
 	CHECK(section.find("deploy: Deploys to prod") != std::string::npos && section.find("railway") != std::string::npos);
 	CHECK(section.find("CLAUDE.md") != std::string::npos);
 	CHECK(maestro_section(roster, {}, {}, "odin:").find("`odin:revi`") != std::string::npos);
+	CHECK(section.find("Delegate with the Agent tool") != std::string::npos && section.find("### The user's own agents (~/.claude/agents)") != std::string::npos);
+	CHECK(section.find("Same engine as you (Claude Code)") != std::string::npos);
+	// a Codex session reading Kiro's team: no Agent tool, no CLAUDE.md, Kiro's folders, bots without an engine on Codex
+	{
+		std::vector<Teammate> mixed = roster;
+		Teammate on_claude;
+		on_claude.id = on_claude.name = "impl";
+		on_claude.description = "Implements";
+		on_claude.engine = "claude";
+		on_claude.scope = Scope::User;
+		mixed.push_back(on_claude);
+		RosterFor codex;
+		codex.session_engine = "codex";
+		codex.session_name = "Codex";
+		codex.config_engine = "kiro";
+		codex.config_name = "Kiro";
+		codex.config_folder = ".kiro";
+		const std::vector<EngineSkills> engines = { { "codex", "Codex", { { "lint", "Lints", "user" } } } };
+		const std::string on_codex = maestro_section(mixed, setup.skills, setup.mcp_servers, {}, engines, codex);
+		CHECK(on_codex.find("Agent tool") == std::string::npos && on_codex.find("CLAUDE.md") == std::string::npos);
+		CHECK(on_codex.find("Delegate with the editor's `delegate` MCP tool") != std::string::npos);
+		CHECK(on_codex.find("### The user's own agents (~/.kiro/agents)") != std::string::npos && on_codex.find("### This project's agents (.kiro/agents)") != std::string::npos);
+		CHECK(on_codex.find(".claude/agents") == std::string::npos && on_codex.find("Same engine as you (Claude Code)") == std::string::npos);
+		CHECK(on_codex.find("runs on yours (Codex)") != std::string::npos);
+		CHECK(on_codex.find("### Codex: you and bots on Codex\n- lint: Lints") != std::string::npos && on_codex.find("(Skill tool)") == std::string::npos);
+		CHECK(on_codex.find("Bots on other engines: `impl` (claude).") != std::string::npos); // Claude Code is another engine here
+		CHECK(on_codex.find("`sql-tuner`") != std::string::npos);
+	}
+	// an Antigravity session reading its own team: its own agents by its subagent tool, the rest by `delegate`; its
+	// folders as it names them; its instructions files said to be in effect
+	{
+		RosterFor agy;
+		agy.session_engine = agy.config_engine = "agy";
+		agy.session_name = agy.config_name = "Antigravity";
+		agy.config_folder = ".odin";
+		agy.user_agents = "~/.gemini/config/agents";
+		agy.project_agents = ".agents/agents";
+		agy.native_subagents = true;
+		agy.instructions = "GEMINI.md or AGENTS.md";
+		const std::string on_agy = maestro_section(roster, setup.skills, setup.mcp_servers, {}, {}, agy);
+		CHECK(on_agy.find("are Antigravity's own: hand work to them with your own subagent tool") != std::string::npos);
+		CHECK(on_agy.find("Any other bot: the editor's `delegate` MCP tool") != std::string::npos && on_agy.find("Agent tool") == std::string::npos);
+		CHECK(on_agy.find("### The user's own agents (~/.gemini/config/agents)") != std::string::npos && on_agy.find(".claude") == std::string::npos);
+		CHECK(on_agy.find("One of Antigravity's own agents: prefer your own subagent tool") != std::string::npos);
+		CHECK(on_agy.find("The user's GEMINI.md or AGENTS.md files are Antigravity's own instructions") != std::string::npos && on_agy.find("CLAUDE.md") == std::string::npos);
+		// Codex has no subagents of its own: `delegate` only
+		agy.native_subagents = false;
+		CHECK(maestro_section(roster, {}, {}, {}, {}, agy).find("subagent tool") == std::string::npos);
+	}
 	std::vector<Teammate> many;
 	for (int i = 0; i < 200; ++i) {
 		Teammate t;
@@ -1913,6 +2110,33 @@ void test_teammates() {
 	CHECK(plain && plain->id == "api-checker" && plain->description == "Checks the API" && plain->tools.size() == 2 && plain->instructions == "Body\n");
 	CHECK(plain && mascot(plain->mascot) != nullptr && parse_hex(plain->color).has_value());
 	CHECK(!parse_markdown("no frontmatter"));
+	// skills: the frontmatter's list (inline, a YAML list, a comma line), written back in both formats
+	const auto inline_skills = parse_markdown("---\nname: revisor\ndescription: Reviews\nskills: [lint, \"deploy\"]\n---\nBody\n");
+	CHECK(inline_skills && (inline_skills->skills == std::vector<std::string>{ "lint", "deploy" }));
+	const auto yaml_skills = parse_markdown("---\nname: revisor\ndescription: Reviews\nskills:\n  - lint\n  - deploy\ntools: Read\n---\nBody\n");
+	CHECK(yaml_skills && (yaml_skills->skills == std::vector<std::string>{ "lint", "deploy" }) && yaml_skills->tools.size() == 1);
+	Teammate sk = team[1];
+	sk.skills = { "lint", "deploy" };
+	CHECK(to_markdown(sk).find("skills: lint, deploy\n") != std::string::npos && to_markdown(sk, false).find("skills: lint, deploy\n") != std::string::npos);
+	const auto sk_back = parse_markdown(to_markdown(sk, false));
+	CHECK(sk_back && sk_back->skills == sk.skills);
+	CHECK(to_markdown(team[1]).find("skills:") == std::string::npos);
+	// checked against the engine's skills: a missing one is flagged, never an error; unknown skills: nothing checked
+	const EngineSkills agy{ "agy", "Antigravity", { { "lint", "Lints the code", "global" }, { "fmt", "Formats", "global" } } };
+	const EngineSkills claude{ "claude", "Claude Code", { { "kit:deploy", "Deploys", "kit" } } };
+	CHECK(skills_of({ agy, claude }, "agy") && skills_of({ agy, claude }, "agy")->name == "Antigravity" && !skills_of({ agy }, "codex"));
+	CHECK(has_skill(claude, "deploy") && has_skill(claude, "KIT:deploy") && !has_skill(agy, "deploy"));
+	CHECK((missing_skills(sk, &agy) == std::vector<std::string>{ "deploy" }) && missing_skills(sk, &claude) == std::vector<std::string>{ "lint" });
+	CHECK(missing_skills(sk, nullptr).empty() && declared_skills_text(sk, nullptr) == "lint, deploy");
+	CHECK(declared_skills_text(sk, &agy) == "lint, deploy (not on Antigravity)");
+	// the handoff: the declared ones first, the engine's others after, the missing one called out
+	const std::string h = skills_handoff(sk, agy);
+	CHECK(h.find("Skills available to you on Antigravity:\n- lint: Lints the code\n- fmt: Formats\n") != std::string::npos);
+	CHECK(h.find("Not available to you on Antigravity: deploy.") != std::string::npos && h.find("another way") != std::string::npos);
+	// Claude Code lists its own: only the declared ones there
+	const std::string hc = skills_handoff(sk, claude, false);
+	CHECK(hc.find("- kit:deploy: Deploys") != std::string::npos && hc.find("Not available to you on Claude Code: lint.") != std::string::npos);
+	CHECK(skills_handoff(team[1], claude, false).empty() && !skills_handoff(team[1], agy).empty());
 	// --agents JSON: project teammates left to Claude Code; the prompt carries tone, signature, notes
 	std::vector<Teammate> mixed = { team[0], team[1] };
 	mixed[1].scope = Scope::Project;
@@ -1941,7 +2165,7 @@ void test_teammates() {
 	CHECK(svg.find("#2255ff") != std::string::npos && svg.find("#38bdf8") != std::string::npos && svg.find("F472B6") == std::string::npos);
 	CHECK(make_id("N\xC3\xB3 Conflitos") == "n-conflitos" && make_id("Revi") == "revi");
 	// desktop notifications: the teammate in the title, its mascot where the system takes a picture
-	const auto argv = ed::claude::notify_argv("Revi \xC2\xB7 api", "done", "/c/revi-f5b947.png");
+	const auto argv = ed::session::notify_argv("Revi \xC2\xB7 api", "done", "/c/revi-f5b947.png");
 	CHECK(!argv.empty());
 #if defined(_WIN32)
 	CHECK(argv.back().find("ToastImageAndText02") != std::string::npos && argv.back().find("file:///") != std::string::npos);
@@ -1953,7 +2177,7 @@ void test_teammates() {
 }
 
 void test_turns() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	using S = Block::State;
 	auto make = [](Block::Kind kind, std::string name = {}, S st = Block::State::Done, std::string id = {}) {
 		Block b;
@@ -1992,7 +2216,7 @@ void test_turns() {
 }
 
 void test_teammate_reports() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	auto reports = [](const Conversation& c) {
 		std::vector<const Block*> out;
 		for (const Block& b : c.blocks())
@@ -2044,7 +2268,7 @@ void test_teammate_reports() {
 
 
 void test_clips() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	ClipList list;
 	CHECK(list.add(Clip{ .text = "   \n" }).empty()); // nothing to keep
 	const std::string a = list.add(Clip{ .text = "```gherkin\nCenario: login ok\n```", .source = "Revi", .created = 100 });
@@ -2086,7 +2310,7 @@ void test_clips() {
 }
 
 void test_engine_events() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	using ed::engine::Event;
 	// an engine with its own wire format: typed events, mapped onto the same model
 	ed::test::FakeEngineSession fake;
@@ -2153,7 +2377,7 @@ void test_engine_events() {
 
 // Mod+F in the chat: the blocks' sources as lines, mapped back to (block, byte)
 void test_chat_search() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	std::vector<Block> blocks(4);
 	blocks[0].kind = Block::Kind::User;
 	blocks[0].text = "quero ver a tabela";
@@ -2187,7 +2411,7 @@ void test_chat_search() {
 }
 
 void test_activity_launch_order() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	// the order Claude Code sends for a background agent: call, level set, task_started, result, progress
 	Conversation c;
 	const Activity& a = c.activity();
@@ -2205,7 +2429,7 @@ void test_activity_launch_order() {
 // transcript's (isMeta, sourceToolUseID, the tools it allows), a subagent's plugin skill, the
 // user's /name (a transcript's tags, the composer's words), a skill that fails
 void test_skill_detection() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	auto skills_of = [](const Conversation& c) {
 		std::vector<const Block*> out;
 		for (const Block& b : c.blocks()) {
@@ -2227,10 +2451,10 @@ void test_skill_detection() {
 		c.apply_line(R"({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"Skill","input":{}}}})");
 		c.apply_line(R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"skill\":\"release-notes\",\"args\":\"v2.1\"}"}}})");
 		CHECK(skills_of(c).size() == 1 && skills_of(c)[0]->state == Block::State::Running && skills_of(c)[0]->tool_arg == "release-notes");
-		CHECK(c.activity().label(ed::claude::Activity::now()).starts_with("Loading a skill\xE2\x80\xA6"));
+		CHECK(c.activity().label(ed::session::Activity::now()).starts_with("Loading a skill\xE2\x80\xA6"));
 		c.apply_line(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_1","name":"Skill","input":{"skill":"release-notes","args":"v2.1"},"caller":{"type":"direct"}}]},"parent_tool_use_id":null})");
 		CHECK(skills_of(c).size() == 1 && skills_of(c)[0]->skill_args == "v2.1");
-		CHECK(c.activity().label(ed::claude::Activity::now()).starts_with("Loading skill release-notes\xE2\x80\xA6"));
+		CHECK(c.activity().label(ed::session::Activity::now()).starts_with("Loading skill release-notes\xE2\x80\xA6"));
 		c.apply_line(R"({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"Launching skill: release-notes"}]},"parent_tool_use_id":null,"isSynthetic":false,"tool_use_result":{"success":true,"commandName":"release-notes"}})");
 		CHECK(skills_of(c)[0]->state == Block::State::Done && skills_of(c)[0]->text.empty());
 		c.apply_line(R"({"type":"user","message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /home/dev/.claude/skills/release-notes\n\n# Release notes\n\nGroup the merged changes."}]},"parent_tool_use_id":null,"isSynthetic":true})");
@@ -2322,7 +2546,7 @@ void test_skill_detection() {
 }
 
 void test_skill_details(const ed::fs::path& root) {
-	using namespace ed::claude;
+	using namespace ed::session;
 	// where a skill comes from, by its folder
 	const ed::fs::path claude = root / "home" / ".claude", editor = root / "config" / "skills";
 	CHECK(skill_scope("x", (claude / "skills" / "x").generic_string(), claude, editor).kind == "user");
@@ -2368,7 +2592,7 @@ void test_skill_details(const ed::fs::path& root) {
 
 // a fake `claude` that uses skills (tests/fakes/fake_claude_skill.py): its lines, as the session reads them
 void test_fake_claude_skill(const ed::fs::path& root) {
-	using namespace ed::claude;
+	using namespace ed::session;
 	std::string python = ed::Process::which("python3");
 	if (python.empty()) python = ed::Process::which("python");
 	if (!python.empty() && ed::Process::run({ python, "-c", "print(42)" }, root).out.find("42") == std::string::npos) python.clear();
@@ -2426,7 +2650,7 @@ void test_fake_claude_skill(const ed::fs::path& root) {
 }
 
 void test_agent_summary() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	CHECK(prompt_of_line(R"({"type":"user","message":{"role":"user","content":"Execute a Milestone 1"}})") == "Execute a Milestone 1");
 	CHECK(prompt_of_line(R"({"type":"user","message":{"content":[{"type":"text","text":"Task two"}]}})") == "Task two");
 	CHECK(prompt_of_line(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"x","content":"ok"}]}})").empty());
@@ -2453,7 +2677,7 @@ void test_agent_summary() {
 }
 
 void test_activity_no_phantom() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	// a line of an agent's own agent (parent unknown) makes no task; nothing stays running forever
 	Conversation c;
 	const Activity& a = c.activity();
@@ -2468,7 +2692,7 @@ void test_activity_no_phantom() {
 
 
 void test_markdown_tables() {
-	using namespace ed::claude::md;
+	using namespace ed::session::md;
 	auto row = table_row("| ISSUE-44311 | Admin: Cadastro | In Progress | 44312 ✅ Concluído |");
 	CHECK(row.size() == 4 && row[0].text == "ISSUE-44311" && row[3].text == "44312 ✅ Concluído");
 	CHECK(row[0].offset == 2);
@@ -2495,7 +2719,7 @@ void test_markdown_tables() {
 }
 
 void test_activity_live_set() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	// background_tasks_changed is the level: in it = running, missing = ended; "paused" is not an end
 	Conversation c;
 	const Activity& a = c.activity();
@@ -2513,7 +2737,7 @@ void test_activity_live_set() {
 }
 
 void test_activity_no_duplicate() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	// task_started without the tool call's id, before the call's result: one entry, not two
 	Conversation c;
 	const Activity& a = c.activity();
@@ -2531,7 +2755,7 @@ void test_activity_no_duplicate() {
 }
 
 void test_chat_time() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	CHECK(parse_iso_time("1970-01-01T00:00:00Z") == 0);
 	CHECK(parse_iso_time("2026-11-24T23:16:20.123Z") == 1795562180);
 	CHECK(parse_iso_time("2026-11-24T20:16:20-03:00") == 1795562180);
@@ -2549,9 +2773,9 @@ void test_chat_time() {
 }
 
 void test_activity() {
-	using ed::claude::Activity;
-	using ed::claude::Conversation;
-	using ed::claude::SideTask;
+	using ed::session::Activity;
+	using ed::session::Conversation;
+	using ed::session::SideTask;
 	Activity::set_clock(&fake_now);
 	g_fake_now = 1000.0;
 	Conversation c;
@@ -2598,14 +2822,14 @@ void test_activity() {
 	// the turn ends while the agent runs: waiting on it
 	c.apply_line(R"({"type":"result","subtype":"success","is_error":false,"num_turns":3,"duration_ms":61000,"total_cost_usd":0.42,"usage":{"input_tokens":1000,"output_tokens":200}})");
 	CHECK(a.phase() == Activity::Phase::Idle && a.active());
-	auto card = [](const Conversation& conv, const char* id) -> const ed::claude::Block* {
+	auto card = [](const Conversation& conv, const char* id) -> const ed::session::Block* {
 		for (const auto& b : conv.blocks()) {
-			if (b.kind == ed::claude::Block::Kind::Tool && b.tool_id == id) return &b;
+			if (b.kind == ed::session::Block::Kind::Tool && b.tool_id == id) return &b;
 		}
 		return nullptr;
 	};
 	// the Agent call's card follows the agent, not "the call returned", and the turn's end does not fail it
-	CHECK(card(c, "ag1") && card(c, "ag1")->state == ed::claude::Block::State::Running && card(c, "ag1")->result == "running in the background");
+	CHECK(card(c, "ag1") && card(c, "ag1")->state == ed::session::Block::State::Running && card(c, "ag1")->result == "running in the background");
 	// the turn is over: which agent it waits on, and what that agent does now
 	CHECK(a.label(g_fake_now) == "Waiting for bot (Port the parser) \xE2\x80\x94 Editing");
 	CHECK(a.summary() == "1 bot running");
@@ -2619,7 +2843,7 @@ void test_activity() {
 	// ends: the system notification for the agent, the <task-notification> text for the command
 	c.apply_line(R"({"type":"system","subtype":"task_notification","task_id":"a77","tool_use_id":"ag1","status":"completed","summary":"Parser ported","output_file":"/tmp/a77.output","usage":{"total_tokens":30000,"tool_uses":20,"duration_ms":200000}})");
 	CHECK(a.tasks()[0].state == SideTask::State::Done && a.tasks()[0].summary == "Parser ported" && a.running_agents() == 0);
-	CHECK(card(c, "ag1")->state == ed::claude::Block::State::Done && card(c, "ag1")->result == "Parser ported");
+	CHECK(card(c, "ag1")->state == ed::session::Block::State::Done && card(c, "ag1")->result == "Parser ported");
 	CHECK(Activity::describe(a.tasks()[0], g_fake_now) == "done \xC2\xB7 3m 20s \xC2\xB7 30.0k tokens \xC2\xB7 20 tools");
 	c.apply_line(R"({"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>bx9</task-id>\n<tool-use-id>b1</tool-use-id>\n<status>failed</status>\n<summary>make failed</summary>\n</task-notification>"}})");
 	CHECK(a.tasks()[1].state == SideTask::State::Failed && a.running() == 0);
@@ -2637,13 +2861,13 @@ void test_activity() {
 	h.settle();
 	CHECK(h.activity().tasks()[0].state == SideTask::State::Unknown && !h.activity().active());
 	CHECK(Activity::describe(h.activity().tasks()[0], g_fake_now) == "no end recorded");
-	CHECK(card(h, "bg") && card(h, "bg")->state == ed::claude::Block::State::Done && card(h, "bg")->result == "no end recorded");
+	CHECK(card(h, "bg") && card(h, "bg")->state == ed::session::Block::State::Done && card(h, "bg")->result == "no end recorded");
 	CHECK(Activity::elapsed(5) == "5s" && Activity::elapsed(125) == "2m 05s" && Activity::elapsed(3720) == "1h 02m");
 	Activity::set_clock(nullptr);
 }
 
 void test_attachments(const ed::fs::path& dir) {
-	using namespace ed::claude;
+	using namespace ed::session;
 	CHECK(base64("") == "");
 	CHECK(base64("f") == "Zg==");
 	CHECK(base64("fo") == "Zm8=");
@@ -2704,9 +2928,9 @@ void test_attachments(const ed::fs::path& dir) {
 }
 
 void test_plan() {
-	using ed::claude::Activity;
-	using ed::claude::Conversation;
-	using ed::claude::PlanItem;
+	using ed::session::Activity;
+	using ed::session::Conversation;
+	using ed::session::PlanItem;
 	Activity::set_clock(&fake_now);
 	g_fake_now = 2000.0;
 	// TodoWrite: the whole list each time
@@ -2762,16 +2986,16 @@ void test_plan() {
 	t.apply_line(R"({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"u6","name":"TaskUpdate","input":{"taskId":"7","status":"completed"}}]}})");
 	CHECK(b.plan_line() == "2/2 done" && b.plan_current() == nullptr);
 	// the plan cards say what changed, in one line
-	CHECK(ed::claude::tool_argument("TodoWrite", ed::Json::parse(R"({"todos":[{"content":"A","status":"completed"},{"content":"B","status":"in_progress","activeForm":"Doing B"},{"content":"C","status":"pending"}]})").value()) == "1/3 \xC2\xB7 Doing B");
-	CHECK(ed::claude::tool_argument("TaskUpdate", ed::Json::parse(R"({"taskId":"4","status":"completed"})").value()) == "#4 \xE2\x86\x92 completed");
-	ed::claude::TurnStats stats;
+	CHECK(ed::session::tool_argument("TodoWrite", ed::Json::parse(R"({"todos":[{"content":"A","status":"completed"},{"content":"B","status":"in_progress","activeForm":"Doing B"},{"content":"C","status":"pending"}]})").value()) == "1/3 \xC2\xB7 Doing B");
+	CHECK(ed::session::tool_argument("TaskUpdate", ed::Json::parse(R"({"taskId":"4","status":"completed"})").value()) == "#4 \xE2\x86\x92 completed");
+	ed::session::TurnStats stats;
 	stats.cost_usd = 32.4054;
-	CHECK(ed::claude::format_turn(stats).find("$32.41") != std::string::npos);
+	CHECK(ed::session::format_turn(stats).find("$32.41") != std::string::npos);
 	Activity::set_clock(nullptr);
 }
 
 void test_builds() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	const auto& pats = BuildLog::patterns();
 	std::string cwd = "/repo";
 	// detection: programs by name, chained commands, cd before, prefixes
@@ -2908,7 +3132,7 @@ void test_builds() {
 }
 
 void test_ask_user_question() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	const std::string input = R"j({"questions":[{"question":"Which approach?","header":"Approach","multiSelect":false,
 		"options":[{"label":"Patch Raven (Recommended)","description":"fix at the source"},{"label":"Work around","description":"in the editor","preview":"code"}]},
 		{"question":"Which platforms?","header":"OS","multiSelect":true,"options":[{"label":"Windows"},{"label":"macOS"},{"label":"Linux"}]}]})j";
@@ -3194,9 +3418,9 @@ void test_docker() {
 	CHECK(l.kind == DockerCommand::Up && l.cwd == "/w/infra/../stack");
 	CHECK(compose_project_name("/home/me/My Shop.v2/") == "myshopv2");
 	std::string cwd = "/repo";
-	CHECK(ed::claude::match_build("cd api && docker compose up -d --build", ed::claude::BuildLog::patterns(), cwd) == "docker compose up -d --build" && cwd == "/repo/api");
+	CHECK(ed::session::match_build("cd api && docker compose up -d --build", ed::session::BuildLog::patterns(), cwd) == "docker compose up -d --build" && cwd == "/repo/api");
 	cwd = "/repo";
-	CHECK(ed::claude::match_build("docker compose up -d", ed::claude::BuildLog::patterns(), cwd).empty());
+	CHECK(ed::session::match_build("docker compose up -d", ed::session::BuildLog::patterns(), cwd).empty());
 	// BuildKit, plain progress, running
 	const std::string running =
 		"#0 building with \"default\" instance using docker driver\n"
@@ -3221,7 +3445,7 @@ void test_docker() {
 	CHECK(p.failed && p.failed_step == "[build 4/4] RUN go build -o /out/api ./cmd/api");
 	CHECK(p.dockerfile == "Dockerfile" && p.dockerfile_line == 9);
 	CHECK(p.error.starts_with("./cmd/api/main.go:12:2: undefined: serve\n") && p.error.find("did not complete successfully") != std::string::npos);
-	CHECK(ed::claude::judge(failed, false, 0) == ed::claude::Build::State::Failed);
+	CHECK(ed::session::judge(failed, false, 0) == ed::session::Build::State::Failed);
 	// BuildKit, tty (compose): "=> CACHED [api build 2/3]", "=> ERROR [api build 3/3]"
 	p = parse_build_progress(" => [api build 1/3] FROM docker.io/library/node:20  0.1s\n => CACHED [api build 2/3] WORKDIR /app  0.0s\n"
 		" => ERROR [api build 3/3] RUN npm ci  2.3s\n------\n > [api build 3/3] RUN npm ci:\n2.101 npm ERR! missing package-lock.json\n------\n"
@@ -3238,7 +3462,7 @@ void test_docker() {
 }
 
 void test_changes_diagnosis() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	// a session above its repositories (~/dev): home's subfolders are places, home itself is not
 	CHECK(!never_a_place("C:/Users/jane.doe/dev/acme-backend", "C:/Users/jane.doe"));
 	CHECK(!never_a_place("C:/Users/jane.doe/dev", "C:/Users/jane.doe"));
@@ -3547,7 +3771,7 @@ void test_ci() {
 // main agent's expire with it; control_cancel_request withdraws one; the same request_id twice is
 // one card; an MCP elicitation is a card answered with accept / decline.
 void test_background_permissions() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	Conversation c;
 	c.apply_line(R"({"type":"system","subtype":"init","session_id":"s1","model":"opus","permissionMode":"default","cwd":"C:/Users/dev/app"})");
 	// the main agent launches Backend in the background, and a foreground Explore
@@ -3613,7 +3837,7 @@ void test_background_permissions() {
 // each one it is the last block of the chat, still pending, and answered by its request id. The
 // control lines go to the log as subtype / id / tool / agent only.
 void test_background_prompt_stays_in_sight() {
-	using namespace ed::claude;
+	using namespace ed::session;
 	Conversation c;
 	c.apply_line(R"({"type":"system","subtype":"init","cwd":"/private/tmp/bgp/proj","session_id":"14748563-3380-4eb2-9a79-7b931df25585","model":"claude-haiku-5-5","permissionMode":"default"})");
 	c.add_user("Launch exactly one background agent");
@@ -3782,10 +4006,12 @@ void test_brand_env() {
 void test_model_choices() {
 	using namespace ed::team;
 	// Claude Code before its handshake listed them: Default (inherit) and its aliases with friendly names
-	const auto claude0 = model_entries("claude", {}, { "default", "opus", "sonnet", "haiku" });
+	// (its profile's model_aliases: every engine alike, no engine named in the code)
+	const std::vector<std::pair<std::string, std::string>> aliases = { { "fable", "Fable 5.2" }, { "opus", "Opus 5.5" }, { "sonnet", "Sonnet 5.5" }, { "haiku", "Haiku 5.5" } };
+	const auto claude0 = model_entries("claude", {}, { "default", "opus", "sonnet", "haiku" }, aliases);
 	CHECK(claude0.size() == 5 && claude0[0].value.empty() && claude0[0].label == "Default (inherit)");
 	CHECK(claude0[1].value == "fable" && claude0[1].label == "Fable 5.2" && claude0[2].label == "Opus 5.5" && claude0[3].label == "Sonnet 5.5" && claude0[4].label == "Haiku 5.5");
-	CHECK(model_entries("", {}).size() == 5); // the session's engine: Claude Code's
+	CHECK(model_entries("claude", {}).size() == 1 && model_entries("other", {}, {}, aliases).size() == 5);
 	// as the CLI listed them: its "default" is the inherit entry, its labels win, duplicates dropped
 	const std::vector<EngineModel> listed = { { "default", "Default (recommended)", "claude-opus-5-5" }, { "opus", "Opus 5.5", "claude-opus-5-5" },
 		{ "fable", "Fable 5.2", "claude-fable-5-2" }, { "claude-opus-4-8", "Opus 4.8", "claude-opus-4-8" }, { "opus", "dup", "" } };
@@ -3870,13 +4096,109 @@ void test_stage_engine_model() {
 	const RunOn model_only = delegate_run({}, RunOn{ "", "sonnet" }, revi, "claude");
 	CHECK(model_only.engine == "claude" && model_only.model == "sonnet");
 	CHECK(delegate_run({}, std::nullopt, { "codex", "o4" }, "claude").model == "o4");
-	CHECK(delegate_run({}, std::nullopt, { "", "" }, "").engine == "claude");
+	// no caller engine: the default one; a bot's model with no engine of its own belongs to the default engine
+	CHECK(delegate_run({}, std::nullopt, { "", "" }, "", "kiro").engine == "kiro");
+	CHECK(delegate_run({}, std::nullopt, { "", "" }, "").engine.empty());
+	CHECK(delegate_run({}, std::nullopt, { "", "haiku" }, "codex", "claude").engine == "codex" && delegate_run({}, std::nullopt, { "", "haiku" }, "codex", "claude").model.empty());
+	CHECK(delegate_run({}, std::nullopt, { "", "haiku" }, "claude", "claude").model == "haiku");
 	// Maestro is told about the stages that run elsewhere (none: nothing)
 	const std::string note = stage_overrides_prompt(*back);
 	CHECK(note.find("stage \"Review\"") != std::string::npos && note.find("codex with model astra") != std::string::npos && note.find("plan") == std::string::npos);
 	CHECK(stage_overrides_prompt(p).find("delegate") != std::string::npos);
 	WorkflowProfile none;
 	CHECK(stage_overrides_prompt(none).empty());
+}
+
+// the one-shot "quick prompt" per engine (engine/engine_quick): the command line, the fallback to
+// Claude Code, "not available", the answer cleaned
+void test_quick_prompt() {
+	using namespace ed::engine;
+	auto has = [](std::vector<std::string> programs) {
+		return [programs](const std::string& p) { return std::find(programs.begin(), programs.end(), p) != programs.end() ? "/bin/" + p : std::string(); };
+	};
+	auto name = [](const std::string& id) { return id == "claude" ? std::string("Claude") : id == "codex" ? std::string("Codex") : id; };
+	auto contains = [](const std::vector<std::string>& v, const std::string& x) { return std::find(v.begin(), v.end(), x) != v.end(); };
+	// Claude: haiku on the cheap tier, the prompt on stdin, nothing kept
+	const std::vector<std::string> claude = quick_prompt_argv("claude", "hi", Tier::Cheap);
+	CHECK(claude.size() > 4 && claude[0] == "claude" && claude[1] == "-p" && claude[2] == "--model" && claude[3] == "haiku");
+	CHECK(contains(claude, "--no-session-persistence") && !contains(claude, "hi"));
+	CHECK(!contains(quick_prompt_argv("claude", "hi", Tier::Default), "--model"));
+	QuickRequest r;
+	r.prompt = "the setup";
+	r.system_prompt = "review it";
+	r.claude_model = "sonnet";
+	r.json = true;
+	QuickCommand c = quick_command("claude", r, has({ "claude" }), name);
+	CHECK(c.error.empty() && c.engine_id == "claude" && c.name == "Claude" && c.input == "the setup" && !c.fell_back());
+	CHECK(contains(c.argv, "sonnet") && contains(c.argv, "json") && contains(c.argv, "--system-prompt") && contains(c.argv, "review it"));
+	// Codex: codex exec, read-only, the answer in a file, the system prompt before the prompt on stdin
+	c = quick_command("codex", r, has({ "codex", "claude" }), name);
+	CHECK(c.engine_id == "codex" && c.argv[0] == "codex" && c.argv[1] == "exec" && c.output_file && contains(c.argv, kQuickOutFile));
+	CHECK(contains(c.argv, "read-only") && contains(c.argv, "--ephemeral") && c.argv.back() == "-");
+	CHECK(c.input.find("review it") == 0 && c.input.find("the setup") != std::string::npos);
+	// the prompt as an argument (Antigravity, Kiro, OpenCode), on stdin (Gemini)
+	CHECK(quick_prompt_argv("agy", "hi", Tier::Cheap).back() == "hi" && contains(quick_prompt_argv("agy", "hi", Tier::Cheap), "--print"));
+	const std::vector<std::string> kiro = quick_prompt_argv("kiro", "hi", Tier::Cheap);
+	CHECK(kiro[0] == "kiro-cli" && kiro[1] == "chat" && contains(kiro, "--no-interactive") && kiro.back() == "hi");
+	CHECK(quick_prompt_argv("opencode", "hi", Tier::Cheap) == std::vector<std::string>({ "opencode", "run", "hi" }));
+	c = quick_command("gemini", r, has({ "gemini" }), name);
+	CHECK(c.argv[0] == "gemini" && contains(c.argv, "-p") && c.input.find("the setup") != std::string::npos);
+	// a long prompt as an argument is cut
+	CHECK(quick_prompt_argv("opencode", std::string(300 * 1024, 'x'), Tier::Cheap).back().size() < 200 * 1024);
+	// no one-shot mode (an ACP agent of the user's) or not installed: Claude Code answers
+	c = quick_command("my-agent", r, has({ "claude" }), name);
+	CHECK(c.error.empty() && c.engine_id == "claude" && c.asked_id == "my-agent" && c.fell_back());
+	CHECK(quick_command("codex", r, has({ "claude" }), name).engine_id == "claude");
+	// neither: not available, said with the engine's name
+	c = quick_command("codex", r, has({}), name);
+	CHECK(c.argv.empty() && c.error.find("Not available on Codex") == 0);
+	CHECK(quick_command("my-agent", r, has({}), name).error.find("no one-shot mode") != std::string::npos);
+	CHECK(quick_command("", r, has({ "claude" }), name).engine_id == "claude");
+	// the fallback: the first installed engine with a one-shot mode, not always Claude Code, named
+	c = quick_command("my-agent", r, has({ "codex" }), name);
+	CHECK(c.error.empty() && c.engine_id == "codex" && c.name == "Codex" && c.fell_back() && c.note.find("Codex answers") != std::string::npos);
+	CHECK(quick_command("kiro", r, has({ "opencode", "agy" }), name).engine_id == "agy"); // the built-in order
+	// the registry's profiles: the default engine first, a user's command respected
+	EngineProfile pc;
+	pc.id = "claude";
+	pc.command = "/opt/wrap/claude-wrapper";
+	EngineProfile px;
+	px.id = "codex";
+	px.command = "codex-acp";
+	px.version_program = "codex";
+	EngineProfile pk;
+	pk.id = "kiro";
+	pk.command = "/opt/kiro/bin/kiro-cli";
+	EngineProfile pu;
+	pu.id = "my-agent";
+	pu.command = "my-agent-acp";
+	QuickEnv env;
+	env.which = has({ "/opt/wrap/claude-wrapper", "codex", "/opt/kiro/bin/kiro-cli", "my-agent-acp" });
+	env.name_of = name;
+	env.profiles = { pc, px, pk, pu };
+	env.default_id = "kiro";
+	c = quick_command("claude", r, env);
+	CHECK(c.engine_id == "claude" && c.argv[0] == "/opt/wrap/claude-wrapper" && c.argv[1] == "-p");
+	c = quick_command("codex", r, env); // Codex's command is the ACP adapter: `codex exec` runs the CLI
+	CHECK(c.engine_id == "codex" && c.argv[0] == "codex" && c.argv[1] == "exec");
+	c = quick_command("", r, env); // "" the default engine
+	CHECK(c.engine_id == "kiro" && c.argv[0] == "/opt/kiro/bin/kiro-cli" && c.argv[1] == "chat" && !c.fell_back());
+	c = quick_command("my-agent", r, env); // no one-shot mode: the default engine answers
+	CHECK(c.engine_id == "kiro" && c.fell_back() && c.note.find("no one-shot mode") != std::string::npos);
+	env.default_id = "my-agent";
+	CHECK(quick_command("my-agent", r, env).engine_id == "claude"); // then the registry's order
+	px.command = "/usr/local/bin/codex"; // a user's command that is the codex CLI itself
+	CHECK(quick_program(px) == "/usr/local/bin/codex");
+	px.command = "/opt/my-codex-acp";
+	px.version_program.clear();
+	CHECK(quick_program(px) == "codex");
+	CHECK(quick_program(pu).empty());
+	env.which = has({});
+	c = quick_command("codex", r, env);
+	CHECK(c.argv.empty() && c.error.find("Not available on Codex") == 0);
+	// the answer: escape sequences and Kiro's prompt gone
+	CHECK(quick_clean_output("kiro", "\x1b[32m> \x1b[0mTITLE: x\r\n\n") == "TITLE: x");
+	CHECK(quick_clean_output("claude", "  answer \n") == "answer");
 }
 
 // a path with accents from a UTF-8 std::string (as every path of the editor is): Windows decoded it
@@ -3914,6 +4236,7 @@ int main() {
 	test_json();
 	test_json_skipping();
 	test_session_index(dir);
+	test_native_history(dir);
 	test_git_model();
 	test_git_conflicts();
 	test_merge3();
@@ -3969,6 +4292,7 @@ int main() {
 	test_run_targets();
 	test_docker();
 	test_ci();
+	test_quick_prompt();
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

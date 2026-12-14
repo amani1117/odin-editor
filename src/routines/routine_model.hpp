@@ -4,7 +4,8 @@
 // limits. routines/routine_center.hpp runs them.
 //
 // Kept as [[routine]] tables: the user's in <config>/routines.toml, a project's (shared with the
-// team through git) in <root>/.claude/editor-routines.toml:
+// team through git) in <root>/.odin/routines.toml (project_file: the older
+// <root>/.claude/editor-routines.toml is still read while the new one does not exist):
 //
 //   [[routine]]
 //   name = "Pipeline doctor"
@@ -25,6 +26,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -64,6 +66,15 @@ const std::vector<TriggerInfo>& triggers();
 bool known_trigger(std::string_view id);
 
 std::vector<Routine> parse(std::string_view toml, const std::string& source, bool project);
+
+// ---- a project's file ----
+// <root>/.odin/routines.toml: where a project's routines are kept (created there)
+std::filesystem::path project_file_new(const std::filesystem::path& root);
+// <root>/.claude/editor-routines.toml: where they were kept before (read, written back, never deleted)
+std::filesystem::path project_file_legacy(const std::filesystem::path& root);
+// the one to read (and save back to): the new one when it exists, else the old one when it exists,
+// else the new one
+std::filesystem::path project_file(const std::filesystem::path& root);
 std::string serialize(const std::vector<Routine>& routines);
 
 // ---- the schedule ----

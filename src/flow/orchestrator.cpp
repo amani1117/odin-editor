@@ -285,6 +285,7 @@ std::string Orchestrator::delegate(DelegateArgs args, std::string& error) {
 	h.user_vocab = args.user_vocab;
 	h.rules = args.rules;
 	h.rules_source = args.rules_source;
+	h.skills = host_.skills(args.teammate, args.engine);
 	h.report = args.report;
 	h.worktree = args.worktree;
 	LaunchRequest req;
@@ -1396,6 +1397,7 @@ void Orchestrator::prepare(const std::string& run_id, const std::string& step_id
 				in.since_last_round = since;
 				in.notebook = notebook_text(*r2);
 				in.rules = host_.rules(shared_req->cwd, shared_req->engine, in.rules_source);
+				in.skills = host_.skills(shared_req->teammate, shared_req->engine);
 				in.vocab = vocab_;
 				in.user_vocab = user_vocab_;
 				in.round = round;

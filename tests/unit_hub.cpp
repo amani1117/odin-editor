@@ -94,6 +94,21 @@ void test_mcp(const fs::path& dir) {
 		const auto now = hub::mcp_live().at("plugin:sentry:sentry");
 		CHECK(now.status == "connected" && now.error.empty() && now.tools == 2 && now.tool_names.size() == 2);
 	}
+	// per engine: a Codex session's report is Codex's only; without an engine, the engine in use
+	{
+		engine::McpServerState gh;
+		gh.name = "github";
+		gh.status = "failed";
+		hub::note_mcp_states("codex", { gh });
+		CHECK(hub::mcp_live("codex").at("github").status == "failed" && !hub::mcp_live().contains("github") && hub::mcp_live("agy").empty());
+		hub::set_mcp_default_engine([] { return std::string("agy"); });
+		gh.status = "connected";
+		hub::note_mcp_states({ gh });
+		CHECK(hub::mcp_live("agy").at("github").status == "connected" && hub::mcp_live("codex").at("github").status == "failed");
+		hub::set_mcp_default_engine({});
+		hub::note_mcp_states("", { gh }); // "" is Claude Code's
+		CHECK(hub::mcp_live("claude").contains("github"));
+	}
 	hub::clear_mcp_live();
 
 	team::Teammate a, b;
@@ -178,6 +193,20 @@ void test_packs(const fs::path& dir) {
 	const hub::Pack folder = hub::pack_from_folder(repo / "agents", repo / "skills", "repo");
 	CHECK(folder.agents.size() == 1 && folder.agents[0].id == "a");
 	CHECK(folder.skills.size() == 1 && folder.skills[0].files.size() == 2 && folder.skills[0].files[1].first == "ref/notes.md");
+	// every engine's project format: Codex's .agents/skills, OpenCode's, Kiro's; the first folder wins a name
+	const fs::path root = dir / "repo";
+	write(root / ".agents" / "skills" / "s" / "SKILL.md", "---\nname: s\ndescription: other\n---\n");
+	write(root / ".agents" / "skills" / "lint" / "SKILL.md", "---\nname: lint\ndescription: Lints\n---\n");
+	write(root / ".opencode" / "skill" / "ship" / "SKILL.md", "---\nname: ship\ndescription: Ships\n---\n");
+	write(root / ".kiro" / "agents" / "k.md", "---\nname: k\ndescription: K\n---\nx\n");
+	write(root / "skills" / "plain" / "SKILL.md", "---\nname: plain\ndescription: P\n---\n"); // dot-folders found: not read
+	const hub::Pack all = hub::pack_from_repo(root, "repo");
+	CHECK(all.agents.size() == 2 && all.skills.size() == 3);
+	CHECK(all.skills.size() == 3 && all.skills[0].name == "s" && all.skills[0].files[0].second.find("description: S") != std::string::npos);
+	const fs::path bare = dir / "bare";
+	write(bare / "skills" / "plain" / "SKILL.md", "---\nname: plain\ndescription: P\n---\n");
+	CHECK(hub::pack_from_repo(bare, "bare").skills.size() == 1);
+	CHECK(hub::project_layout("claude") && hub::project_layout("codex") && hub::project_layout("codex")->agents.empty() && !hub::project_layout("kiro"));
 
 	// templates: valid agent definitions, distinct ids
 	const auto& t = hub::templates();

@@ -1,21 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  The Claude hub (src/hub/hub.cpp), in a modal: Connectors (the MCP servers of the user's Claude
-  Code, where each is declared and what the running sessions say of it), Skills (every skill,
-  and a skill drafted from a finished turn), Memory (what each teammate learned: its notes) and
+  The AI hub (src/hub/hub.cpp), in a modal: MCP Servers (every installed engine's, one row per
+  server with the engines that have it; added to / removed from engines through their own CLI),
+  Skills (every engine's skills, and a skill drafted from a finished turn), Memory (what each teammate learned: its notes) and
   Packs (templates to add, teammates and skills exported to a file or a project, imported from
   a file, a URL or a git repository). A list on the left, the selected item on the right.
 -->
 <VBox Spacing="8" Slot.Padding="12,6,12,10">
 	<HBox Spacing="6">
-		<Button Name="hub.tab.connectors" Style="Flat" Class="active" Tooltip="The MCP servers of your Claude Code">Connectors</Button>
-		<Button Name="hub.tab.skills" Style="Flat" Tooltip="Every skill: yours, the projects', the plugins', the editor's">Skills</Button>
+		<Button Name="hub.tab.connectors" Style="Flat" Class="active" Tooltip="The MCP servers of every installed engine">MCP Servers</Button>
+		<Button Name="hub.tab.skills" Style="Flat" Tooltip="Every engine's skills: yours, the projects', the plugins', the editor's">Skills</Button>
 		<Button Name="hub.tab.memory" Style="Flat" Tooltip="What each bot learned (its notes, the remember tool)">Memory</Button>
 		<Button Name="hub.tab.packs" Style="Flat" Tooltip="Templates, and bots / skills to share">Packs &amp; templates</Button>
 		<Button Name="hub.tab.kiro" Style="Flat" Tooltip="Kiro: the specs of your projects (a task handed to an agent), steering files, Kiro agents">Kiro</Button>
 		<Button Name="hub.tab.team" Style="Flat" Tooltip="Team Workspace: your company's shared bots, skills, approval rules and routine templates">Team Workspace</Button>
 		<TextInput Name="hub.filter" Placeholder="Filter…" Slot.Fill="1"/>
-		<Button Name="hub.refresh" Style="Flat" Tooltip="Read the files again">↻</Button>
+		<Button Name="hub.refresh" Style="Flat" Tooltip="Read every engine's setup again">↻</Button>
 	</HBox>
 	<HBox Spacing="12" Slot.Fill="1">
 		<VBox Name="hub.list.box" Width="420"/>
@@ -30,6 +30,7 @@
 			</HBox>
 			<VBox Name="hub.detail.box" Slot.Fill="1"/>
 			<VBox Name="hub.editor.box" Slot.Fill="1" Visibility="Collapsed"/>
+			<VBox Name="hub.form.box" Slot.Fill="1" Visibility="Collapsed"/>
 		</VBox>
 	</HBox>
 	<HBox Spacing="8">

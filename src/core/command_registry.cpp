@@ -1,4 +1,5 @@
 #include "core/command_registry.hpp"
+#include "core/crash.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -151,7 +152,8 @@ void run_gated(const Command& command) {
 		if (blocked_fn()) blocked_fn()(reason);
 		return;
 	}
-	if (command.run) command.run();
+	// an exception of a command is reported (Sentry, with consent) with its id; the editor goes on
+	crash::guarded("command " + command.id, command.run);
 }
 } // namespace
 

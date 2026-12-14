@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "AI: Switch Engine..." (src/engine/engine_switcher.cpp): the engine every session runs on, one card
+  per engine (the one in use first). Use switches it; Setup... opens its tab of the Engines window.
+-->
+<VBox Spacing="8" Slot.Padding="14,10,14,12">
+	<Label Class="dim" FontSize="12" Wrap="true">Every session, Maestro and the bots on "Session's engine" run on the engine in use. Switching moves the open sessions in place: same tab, same conversation.</Label>
+	<Label Name="esw.note" Class="dim" FontSize="11" Wrap="true" Visibility="Collapsed"> </Label>
+	<ScrollBox Slot.Fill="1">
+		<VBox Name="esw.list" Spacing="8"/>
+	</ScrollBox>
+	<HBox Spacing="8">
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center" Slot.Fill="1">Saved as [ai] engine in editor.toml · Esc close</Label>
+		<Button Name="esw.engines" Style="Flat" Tooltip="Every engine's MCP servers, agents, skills and permissions">All engines…</Button>
+	</HBox>
+</VBox>

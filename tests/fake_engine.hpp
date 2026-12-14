@@ -23,7 +23,7 @@ public:
 	}
 	bool running() const override { return started && !stopped; }
 	void stop() override { stopped = true; }
-	void send(const std::string& text, const std::vector<claude::ImageAttachment>&) override {
+	void send(const std::string& text, const std::vector<session::ImageAttachment>&) override {
 		sent.push_back(text);
 		if (turns.empty() || !on_events) return;
 		auto batch = std::move(turns.front());

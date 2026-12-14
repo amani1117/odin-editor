@@ -195,7 +195,7 @@ blocks other requests. Client→server writes (`proc/write`) are small and go in
 | `proc/sessions` | `{}` → `{sessions: [{session, command, cwd, attached, exited, started, idle}], keep_minutes}` |
 | `daemon/status`, `daemon/start`, `daemon/stop` | the host's routines service (below): `{running, state?}` |
 | `daemon/call` | `{method, params}` → its answer (`state`, `ping`, `signal`, `run_now`, `reload`, `pause`, `resume`, `answer` only) |
-| `daemon/projects` | `{roots}` → `{}`: the folders whose `.claude/editor-routines.toml` it runs |
+| `daemon/projects` | `{roots}` → `{}`: the folders whose `.odin/routines.toml` it runs |
 | `daemon/inbox.take` | `{}` → `{items}`: what it kept while no editor was connected (removed there) |
 | `shutdown` | `{server?}` → `{}`, then the server exits (`server: true`: a persistent server too, with its terminals) |
 
@@ -406,9 +406,11 @@ env -u ODIN_IPC -u ODIN_SESSION HOME=/tmp/rmt/home XDG_CONFIG_HOME=/tmp/rmt/home
   watch skips it).
 - Enable a module on remote workspaces by taking its prefix out of `kGatedPrefixes` in
   `src/remote/remote_ui.cpp` once its code paths use the Host; keep `is_remote_cwd()` guards.
-- Claude sessions on a remote: the `claude` CLI must exist on the remote (`host->exec({"sh","-lc",
-  "command -v claude"})`); its MCP server (`odin-editor --mcp`, the full editor binary; the slim server does
-  not have it yet) needs the editor bridge forwarded over the connection (a new protocol stream).
+- AI sessions on a remote, every engine (Claude Code's stream-json, the ACP agents: Codex, Antigravity,
+  Kiro, OpenCode, Gemini CLI, a user's; src/engine/acp_engine.cpp spawns them through the Host): the
+  engine's CLI must exist on the remote (`host->exec({"sh","-lc", "command -v <cli>"})`); Odin's MCP
+  server there is the remote server's `--mcp`, with the editor bridge forwarded over the connection
+  (`ipc/call` / `ipc/reply`).
 - Paths in the UI stay `ssh://host/abs/path`; `remote::split / join / canonical` convert, and
   `WorkspaceRoots` keeps remote roots in that spelling.
 
@@ -438,14 +440,19 @@ env -u ODIN_IPC -u ODIN_SESSION HOME=/tmp/rmt/home XDG_CONFIG_HOME=/tmp/rmt/home
   `/tmp/odin-uploads/<session>/` there and mentioned by that path.
 - **ACP engines** (Kiro…) spawn on the remote the same way; their MCP server is the remote server's
   `--mcp`; `fs/read_text_file` from the client is off there (the agent reads its files itself).
-- **The plugin on the remote.** `claude plugin marketplace add / install / update` run by the
+- **Odin's integration on the remote**, for the engine in use (docs/features.md, "Odin
+  integration"). Claude Code: `claude plugin marketplace add / install / update` run by the
   remote's own claude into the remote's `~/.claude` (the local one is never touched), from
   `<remote home>/.odin-server/claude-plugin` written through the server: hooks (logging to
   `.odin-server/claude-events.jsonl` there), bots, skills, `.mcp.json` with the
-  server's `--mcp` (sessions then get no `--mcp-config`). Offered once per host on its first
-  connection (only where `claude` runs), updated quietly once per plugin version / team change, as
-  locally; *Claude: Install Integration on the Remote Host* in the palette. State per host:
-  `<config>/remote/claude-integration/<host>.json`.
+  server's `--mcp` (sessions then get no `--mcp-config`); updated quietly once per plugin version /
+  team change, as locally, whatever the engine in use. Codex, Antigravity, Kiro: the remote's own
+  CLI adds the remote server's `--mcp` as its `odin` MCP server (`codex mcp add odin -- <server>
+  --mcp`). Offered once per host and engine on its first connection (only where the engine's CLI
+  runs there); *AI: Install Odin Integration on the Remote Host* in the palette (the old
+  `claude.integration.install_remote` id: Claude Code's plugin). State per host:
+  `<config>/remote/claude-integration/<host>.json` (Claude Code), `<config>/integration-offers.txt`
+  (the others' offers).
 - **glab / gh.** Pipelines & MRs, a job's log, CI watches, the New MR sheet (its body file written
   on the remote, `git push` there) use the remote's git / glab / gh and its auth; self-hosted
   hosts are read from the remote's glab / gh configs. The AI draft of an MR stays a local
@@ -683,7 +690,7 @@ Not on Windows hosts (no Unix socket server there): the relay falls back to the 
 The slim server has the routines service (`odin-editor --daemon`, built with `EDITOR_HEADLESS`:
 no bot faces, no glab / gh polling of its own). *Remote: Run Routines on This Host* (per host,
 `<config>/remote/routines/<host>.json`) tells it the workspace's folders (`daemon/projects`: their
-`.claude/editor-routines.toml`) and starts it detached on the host (`daemon/start`,
+`.odin/routines.toml`) and starts it detached on the host (`daemon/start`,
 `ODIN_NO_NOTIFY=1`): routines go on with the laptop off. The editor drives it over the
 connection (`daemon/call`: state, run now, pause / resume, reload, answers; *Remote: Routines on
 This Host: Status*, *Pause / Resume*, *Run a Routine on This Host Now…*, *Edit This Folder's
@@ -802,7 +809,7 @@ env -u ODIN_IPC -u ODIN_SESSION HOME=/tmp/rmt4/home XDG_CONFIG_HOME=/tmp/rmt4/ho
 - Persistent terminals: not on Windows hosts; the ring is 256 KiB (older output is not replayed).
 - Routines on the host: pipeline and merge-request triggers come from the editor while it is
   connected (the host's service does not poll glab / gh); this computer's user routines stay here
-  (the host runs the folder's `.claude/editor-routines.toml`).
+  (the host runs the folder's `.odin/routines.toml`).
 - One target per window (a window is a process); *New Window with Target…* opens the folder picker
   in the new window.
 

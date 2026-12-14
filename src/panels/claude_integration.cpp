@@ -4,6 +4,7 @@
 #include "core/files.hpp"
 #include "core/json.hpp"
 #include "core/process.hpp"
+#include "engine/engine.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -417,6 +418,29 @@ bool uninstall_integration(std::string& log) {
 	return ok;
 }
 
+fs::path integration_offers_file() { return files::config_dir() / "integration-offers.txt"; }
+
+bool integration_offered(std::string_view offers, std::string_view place, std::string_view engine) {
+	const std::string line = std::string(place) + "\t" + std::string(engine);
+	size_t start = 0;
+	while (start < offers.size()) {
+		size_t end = offers.find('\n', start);
+		if (end == std::string_view::npos) end = offers.size();
+		std::string_view l = offers.substr(start, end - start);
+		if (!l.empty() && l.back() == '\r') l.remove_suffix(1);
+		if (l == line) return true;
+		start = end + 1;
+	}
+	return false;
+}
+
+std::string with_integration_offered(std::string offers, std::string_view place, std::string_view engine) {
+	if (engine.empty() || integration_offered(offers, place, engine)) return offers;
+	if (!offers.empty() && offers.back() != '\n') offers += '\n';
+	offers += std::string(place) + "\t" + std::string(engine) + "\n";
+	return offers;
+}
+
 void append_event(const std::string& session, const std::string& cwd, const std::string& event, std::string message, const std::string& engine) {
 	if (message.size() > 200) {
 		size_t cut = 200;
@@ -437,7 +461,7 @@ void append_event(const std::string& session, const std::string& cwd, const std:
 	};
 	const std::string line = std::format("{{\"session\":{},\"cwd\":{},\"event\":{},\"time\":{},\"message\":{},\"engine\":{},\"source\":\"editor\"}}\n",
 		json_string(session), json_string(cwd), json_string(event), json_string(time_now()), json_string(message),
-		json_string(engine.empty() ? std::string("claude") : engine));
+		json_string(engine::record_engine(engine)));
 	std::error_code error;
 	fs::create_directories(events_log().parent_path(), error);
 	if (std::FILE* f = std::fopen(files::generic(events_log()).c_str(), "ab")) {

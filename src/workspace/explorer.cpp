@@ -1,14 +1,14 @@
 #include "workspace/explorer.hpp"
 #include "remote/host.hpp"
-#include "claude/activity.hpp"
-#include "claude/inline_rename.hpp"
-#include "claude/text_fit.hpp"
+#include "session/activity.hpp"
+#include "session/inline_rename.hpp"
+#include "session/text_fit.hpp"
 
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
 #include "app/session.hpp"
 #include "app/settings_modal.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/sessions.hpp"
 #include "core/profile.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
@@ -272,11 +272,11 @@ void Explorer::init() {
 	c.add("explorer.claude_here", "AI: New Session in Selected Folder (default engine)", "", [this] {
 		if (const TreeRow* r = selected(); r && !r->path.empty()) {
 			std::error_code error;
-			app_.claude().new_session(fs::is_directory(r->path, error) ? r->path : r->path.parent_path());
+			app_.sessions().new_session(fs::is_directory(r->path, error) ? r->path : r->path.parent_path());
 		}
 	});
 	c.add("explorer.send_to_claude", "Send Selection to the AI Session", "", [this] {
-		if (const TreeRow* r = selected(); r && !r->path.empty()) app_.claude().send_paths({ r->path });
+		if (const TreeRow* r = selected(); r && !r->path.empty()) app_.sessions().send_paths({ r->path });
 	});
 	c.add("explorer.copy_relative", "Copy Relative Path", "", [this] {
 		if (const TreeRow* r = selected()) Rclipboard_set_text(r->key.c_str());
@@ -315,8 +315,8 @@ void Explorer::init() {
 	});
 
 	// PLACES: the place right-clicked
-	auto project = [this]() -> const ClaudeSessions::WorkingProject* {
-		const auto& list = app_.claude().working_projects();
+	auto project = [this]() -> const Sessions::WorkingProject* {
+		const auto& list = app_.sessions().working_projects();
 		return ai_target_ >= 0 && static_cast<size_t>(ai_target_) < list.size() ? &list[static_cast<size_t>(ai_target_)] : nullptr;
 	};
 	c.add("explorer.ai_terminal", "Places: Open in Terminal", "", [this, project] {
@@ -337,10 +337,10 @@ void Explorer::init() {
 		run_async([argv] { Process::run(argv, {}); });
 	});
 	c.add("explorer.ai_diff", "Places: Diff All", "", [this, project] {
-		if (const auto* p = project(); p && !p->root.empty()) app_.claude().diff_project(*p);
+		if (const auto* p = project(); p && !p->root.empty()) app_.sessions().diff_project(*p);
 	});
 	c.add("explorer.ai_keep", "Places: Keep in Workspace", "", [this, project] {
-		if (const auto* p = project(); p && !p->root.empty()) app_.claude().keep_project(*p);
+		if (const auto* p = project(); p && !p->root.empty()) app_.sessions().keep_project(*p);
 	});
 	// tests and screenshots (EDITOR_RUN): a SESSION PLACES row clicked; "all" the scope back
 	for (size_t i = 0; i < 9; ++i) {
@@ -370,7 +370,7 @@ void Explorer::init() {
 		app_.status("This place is not one of the workspace's folders (its session's own place).");
 	});
 	c.add("explorer.ai_remove_worktree", "Places: Remove Worktree...", "", [this, project] {
-		if (const auto* p = project(); p && p->worktree) app_.claude().remove_worktree(*p);
+		if (const auto* p = project(); p && p->worktree) app_.sessions().remove_worktree(*p);
 	});
 }
 
@@ -994,7 +994,7 @@ void Explorer::refresh_claude() {
 	if (!sections_[kAi].touched) sections_[kAi].collapsed = sessions_count_ == 0;
 	// a Claude session's workspace: what it touched on top, its places' full tree closed below
 	// (one click away); an ordinary folder keeps its tree open
-	const bool session = !app_.claude().context_session().empty();
+	const bool session = !app_.sessions().context_session().empty();
 	SectionUi& tree = sections_[kFiles];
 	if (!tree.touched && session != tree.session_default) {
 		tree.session_default = session;
@@ -1024,7 +1024,7 @@ void Explorer::refresh_places() {
 	Rwidget_clear_children(places_list_);
 	place_bindings_.clear();
 	file_bindings_.clear();
-	const auto& projects = app_.claude().working_projects();
+	const auto& projects = app_.sessions().working_projects();
 	places_count_ = projects.size();
 	touched_count_ = 0;
 	for (const auto& p : projects) touched_count_ += p.files.size();
@@ -1042,8 +1042,8 @@ void Explorer::refresh_places() {
 		return w;
 	};
 	const float detail_width = lw > 0 ? std::max(60.0f, lw - 16.0f - measure10("0/00 reviewed") - 40.0f) : 220.0f;
-	const fs::path& selected = app_.claude().selected_place();
-	const bool outside_selected = app_.claude().selected_outside();
+	const fs::path& selected = app_.sessions().selected_place();
+	const bool outside_selected = app_.sessions().selected_outside();
 	// the first row: everything (the session's folder), the tree's default
 	if (places_count_ >= 2) {
 		int added = 0, removed = 0;
@@ -1068,10 +1068,10 @@ void Explorer::refresh_places() {
 	for (size_t i = 0; i < projects.size(); ++i) {
 		const auto& p = projects[i];
 		const bool outside = p.root.empty();
-		claude::PlaceLabel label = outside ? claude::PlaceLabel{ "Outside git", std::format("{} file{} outside any repository", p.outside.size(), p.outside.size() == 1 ? "" : "s"), false }
-			: claude::place_label(p.branch, p.head, p.repo, p.worktree, p.base_label, 30);
+		session::PlaceLabel label = outside ? session::PlaceLabel{ "Outside git", std::format("{} file{} outside any repository", p.outside.size(), p.outside.size() == 1 ? "" : "s"), false }
+			: session::place_label(p.branch, p.head, p.repo, p.worktree, p.base_label, 30);
 		// the second line fitted to the row: the base is never cut, the repository's name shrinks first
-		if (!outside) label.detail = claude::fit_place_detail(p.repo, p.worktree, p.base_label, detail_width, measure10);
+		if (!outside) label.detail = session::fit_place_detail(p.repo, p.worktree, p.base_label, detail_width, measure10);
 		// the first line (branch + "principal" chip) must leave room for the counts column on the right
 		if (!outside && lw > 0) {
 			auto measure = [](float size, std::string_view text) {
@@ -1085,17 +1085,17 @@ void Explorer::refresh_places() {
 			const float chip = label.main_checkout ? measure(9.0f, "principal") + 16.0f : 0.0f;
 			const float room = std::max(40.0f, lw - 16.0f - 18.0f - right - 14.0f - chip);
 			for (size_t chars = label.title.size(); chars > 6 && measure(12.0f, label.title) > room; --chars) {
-				label.title = claude::middle_ellipsis(p.branch.empty() ? label.title : p.branch, chars);
+				label.title = session::middle_ellipsis(p.branch.empty() ? label.title : p.branch, chars);
 			}
 		}
 		const bool active = outside ? outside_selected : (!outside_selected && !selected.empty() && files::same_path(selected, p.root));
 		// a session busy in it: a dot (working), a diamond (waiting for you)
 		std::string dot;
 		const char* dot_class = "dim";
-		if (p.status == claude::Status::Working) {
+		if (p.status == session::Status::Working) {
 			dot = "\xE2\x97\x8F";
 			dot_class = "t-cyan";
-		} else if (p.status == claude::Status::Waiting) {
+		} else if (p.status == session::Status::Waiting) {
 			dot = "\xE2\x97\x86";
 			dot_class = "t-amber";
 		}
@@ -1160,8 +1160,8 @@ void Explorer::on_touched_file_clicked(Rid, void* user_data) {
 	const size_t index = b->index;
 	const std::string path = b->key;
 	post_ui([self, index, path] {
-		const auto& list = self->app_.claude().working_projects();
-		if (index < list.size()) self->app_.claude().open_touched(list[index], path);
+		const auto& list = self->app_.sessions().working_projects();
+		if (index < list.size()) self->app_.sessions().open_touched(list[index], path);
 	});
 }
 
@@ -1183,16 +1183,16 @@ void Explorer::refit() {
 // AI SESSIONS: the sessions only (their places are under PLACES)
 void Explorer::refresh_sessions() {
 	if (sessions_list_ == R_INVALID_ID || !panel_shown(sidebar::kAi)) return;
-	if (claude::InlineRename::shared().active()) return; // a name being edited in a row: after it
+	if (session::InlineRename::shared().active()) return; // a name being edited in a row: after it
 	Rwidget_clear_children(sessions_list_);
 	session_bindings_.clear();
 	session_rows_.clear();
 	busy_dots_.clear();
-	const auto rows = app_.claude().explorer_sessions();
+	const auto rows = app_.sessions().explorer_sessions();
 	sessions_count_ = rows.size();
 	for (size_t i = 0; i < rows.size(); ++i) {
 		const auto& r = rows[i];
-		const char* dot_class = !r.open ? "dim" : r.status == claude::Status::Working ? "t-emerald" : r.status == claude::Status::Waiting ? "t-amber" : "t-cyan";
+		const char* dot_class = !r.open ? "dim" : r.status == session::Status::Working ? "t-emerald" : r.status == session::Status::Waiting ? "t-amber" : "t-cyan";
 		// the delegated / queued sessions' marks off the title ("⇶ Revi · ☰ Task q14 from Maestro (your
 		// queue) — thread q14" reads "Revi · Task q14 from Maestro"): no raw symbol glyphs in the row
 		const std::string clean = [&] {
@@ -1208,15 +1208,15 @@ void Explorer::refresh_sessions() {
 			while (cut > 0 && (static_cast<unsigned char>(title[cut]) & 0xC0) == 0x80) --cut;
 			title = title.substr(0, cut) + "\xE2\x80\xA6";
 		}
-		std::string state = !r.open ? "saved" : r.status == claude::Status::Working ? "working" : r.status == claude::Status::Waiting ? "needs you" : "open";
-		// what it does now: its step and the agents it started (claude/activity)
+		std::string state = !r.open ? "saved" : r.status == session::Status::Working ? "working" : r.status == session::Status::Waiting ? "needs you" : "open";
+		// what it does now: its step and the agents it started (session/activity)
 		if (!r.activity.empty()) {
 			state = r.activity;
 			dot_class = r.activity == "needs you" ? "t-amber" : "t-emerald";
 		}
 		// what Claude reported (set_status): its words too
-		if (const auto* st = app_.claude().session_status(r.key); st && !st->text.empty()) {
-			state = r.activity.empty() ? claude::middle_ellipsis(st->text, 48) : r.activity + " \xC2\xB7 " + claude::middle_ellipsis(st->text, 36);
+		if (const auto* st = app_.sessions().session_status(r.key); st && !st->text.empty()) {
+			state = r.activity.empty() ? session::middle_ellipsis(st->text, 48) : r.activity + " \xC2\xB7 " + session::middle_ellipsis(st->text, 36);
 			if (r.activity.empty()) {
 				if (st->state == "waiting") dot_class = "t-amber";
 				else if (st->state == "error") dot_class = "t-red";
@@ -1231,18 +1231,18 @@ void Explorer::refresh_sessions() {
 			if (lw > 0.0f) {
 				const float room = std::max(40.0f, lw - 12.0f - 6.0f - 4.0f - 16.0f);
 				auto fit = [&](const std::string& text, float size) {
-					const claude::Measure measure = [size](std::string_view piece) {
+					const session::Measure measure = [size](std::string_view piece) {
 						float pw = 0, ph = 0;
 						// the labels' own font (Segoe UI on Windows): measured with another, the cut misses
 						const Rid font = Rtheme_get_font() != R_INVALID_ID ? Rtheme_get_font() : Rfont_get_default();
 						Rfont_measure_text(font, size, std::string(piece).c_str(), &pw, &ph);
 						return pw;
 					};
-					return claude::ellipsize_end(text, room, measure);
+					return session::ellipsize_end(text, room, measure);
 				};
 				title = fit(clean, 12.0f);
 				// under its name: "project · branch · what it does / when"
-				state = fit(claude::compact_step(app_.claude().session_line(r.key, state)), 10.0f);
+				state = fit(session::compact_step(app_.sessions().session_line(r.key, state)), 10.0f);
 			}
 		}
 		// a session on a remote host: its badge (opening it connects there)
@@ -1286,14 +1286,14 @@ void Explorer::on_place_clicked(Rid, void* user_data) {
 	// the rows are rebuilt by the selection: next frame
 	post_ui([self, index] {
 		if (index == kAllPlaces) {
-			self->app_.claude().select_all_places();
+			self->app_.sessions().select_all_places();
 			self->place_scope({});
 			return;
 		}
-		const auto& list = self->app_.claude().working_projects();
+		const auto& list = self->app_.sessions().working_projects();
 		if (index >= list.size()) return;
-		const ClaudeSessions::WorkingProject p = list[index];
-		self->app_.claude().select_place(p); // the tree, GIT CHANGES / AI CHANGES grouped on it
+		const Sessions::WorkingProject p = list[index];
+		self->app_.sessions().select_place(p); // the tree, GIT CHANGES / AI CHANGES grouped on it
 		self->place_scope(p.root);
 	});
 }
@@ -1301,7 +1301,7 @@ void Explorer::on_place_clicked(Rid, void* user_data) {
 // the scope is "only <a place of the session>" (what a click in SESSION PLACES sets)
 bool Explorer::place_only_scope(const scope::SearchScope& current) const {
 	const Workspace& ws = app_.workspace();
-	for (const auto& p : app_.claude().working_projects()) {
+	for (const auto& p : app_.sessions().working_projects()) {
 		if (p.root.empty()) continue;
 		const std::string key = scope::normalize(files::generic(ws.relative(p.root)));
 		if (key.empty() || key.front() == '/') continue;
@@ -1359,11 +1359,11 @@ int Explorer::on_session_event(Rid, const REvent* event, void* user_data) {
 	};
 	if ((event->type == R_EVENT_MOUSE_DOWN && event->button == R_MOUSE_LEFT && event->clicks == 2) ||
 		(event->type == R_EVENT_KEY_DOWN && event->key == R_KEY_F2 && event->modifiers == 0)) {
-		self->app_.claude().rename_inline(key, label);
+		self->app_.sessions().rename_inline(key, label);
 		return R_TRUE;
 	}
 	if (event->type == R_EVENT_MOUSE_DOWN && event->button == R_MOUSE_RIGHT) {
-		self->app_.claude().session_menu(key, event->x, event->y, [self, key, label] { self->app_.claude().rename_inline(key, label); });
+		self->app_.sessions().session_menu(key, event->x, event->y, [self, key, label] { self->app_.sessions().rename_inline(key, label); });
 		return R_TRUE;
 	}
 	return R_FALSE;
@@ -1373,7 +1373,7 @@ void Explorer::on_session_clicked(Rid, void* user_data) {
 	auto* b = static_cast<RowBinding*>(user_data);
 	Explorer* self = b->self;
 	const std::string key = b->key;
-	post_ui([self, key] { self->app_.claude().open_session(key); });
+	post_ui([self, key] { self->app_.sessions().open_session(key); });
 }
 
 void Explorer::reveal(std::string_view relative_path) {
@@ -1623,9 +1623,9 @@ void Explorer::open_context_menu(float x, float y) {
 }
 
 void Explorer::open_place_menu(size_t index, float x, float y) {
-	const auto& projects = app_.claude().working_projects();
+	const auto& projects = app_.sessions().working_projects();
 	if (index >= projects.size()) return;
-	const ClaudeSessions::WorkingProject& p = projects[index];
+	const Sessions::WorkingProject& p = projects[index];
 	if (ai_menu_ != R_INVALID_ID) Rwidget_destroy(ai_menu_);
 	ai_menu_ = Rwidget_create(R_WIDGET_MENU);
 	auto add = [this](const char* text, const char* action) {

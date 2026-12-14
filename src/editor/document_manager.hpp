@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace ed::claude {
+namespace ed::session {
 class ImagePreview;
 }
 
@@ -97,7 +97,7 @@ private:
 	bool save_remote(Document* doc, const fs::path& target);
 	void reload_remote(Document& doc);
 	std::vector<std::string> remote_opening_; // reads in flight (one per path)
-	std::unique_ptr<claude::ImagePreview> image_preview_;
+	std::unique_ptr<session::ImagePreview> image_preview_;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	void notify_opened(Document& doc);
 	std::vector<std::function<void(Document&)>> opened_listeners_;

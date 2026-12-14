@@ -1,6 +1,6 @@
 #include "ci/ci_model.hpp"
 
-#include "claude/builds.hpp"
+#include "session/builds.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -754,7 +754,7 @@ std::string clean_trace(std::string_view trace) {
 		if (end < text.size()) out += '\n';
 		start = end + 1;
 	}
-	return claude::strip_ansi(out);
+	return session::strip_ansi(out);
 }
 
 std::string tail_lines(std::string_view text, size_t lines, size_t bytes) {

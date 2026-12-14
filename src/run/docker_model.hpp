@@ -2,7 +2,7 @@
 // `docker events` and `docker inspect` (all with --format '{{json .}}'), the shell commands that
 // build images or start containers, and a build's progress read from its output (BuildKit's
 // "#7 [stage 3/9] RUN ...", the legacy builder's "Step 3/9 : ...", "ERROR: failed to solve").
-// run/containers_center.cpp shows them; claude/builds.cpp uses the command detection.
+// run/containers_center.cpp shows them; session/builds.cpp uses the command detection.
 #pragma once
 
 #include "run/run_model.hpp"

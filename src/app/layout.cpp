@@ -1,5 +1,5 @@
 #include "app/layout.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/sessions.hpp"
 
 #include "app/editor_app.hpp"
 #include "terminal/terminal_panel.hpp"
@@ -35,7 +35,7 @@ void Layout::init() {
 	panels_[1] = std::make_unique<ModalPanel>(overlay, ui, "Git Studio", "git", "sb.git");
 	panels_[1]->set_size_policy("git.studio", 0.78f, 0.86f); // a full source-control window
 	panels_[2] = std::make_unique<ModalPanel>(overlay, ui, "Debugger", "bug", "sb.debug");
-	panels_[3] = std::make_unique<ModalPanel>(overlay, ui, "Claude Sessions", "sparkle", "sb.claude");
+	panels_[3] = std::make_unique<ModalPanel>(overlay, ui, "AI Sessions", "sparkle", "sb.claude");
 	panels_[3]->set_drawer(true); // the sessions at a glance
 	panels_[3]->set_size_policy("drawer.sessions", 0.36f, 1.0f);
 	const std::string search_xml = files::generic(app_.ui_dir() / "panels" / "search.xml");
@@ -53,7 +53,7 @@ void Layout::init() {
 	c.add("search.show", "Search in Files", "Mod+Shift+F", [this] { open_panel(ToolPanel::Search); });
 	c.add("git.studio", "Git Studio", "Mod+Shift+G", [this] { toggle_panel(ToolPanel::Git); });
 	c.add("debug.show", "Debugger", "Mod+Shift+D", [this] { toggle_panel(ToolPanel::Debug); });
-	c.add("claude.sessions", "Claude Sessions", "Mod+Shift+C", [this] { toggle_panel(ToolPanel::Claude); });
+	c.add("claude.sessions", "AI Sessions", "Mod+Shift+C", [this] { toggle_panel(ToolPanel::Claude); });
 	c.add("tabs.show", "Show Open Tabs...", "Mod+Shift+A", [this] { open_tabs(); });
 	c.add("view.sidebar", "Toggle Explorer", "Mod+B", [this] { toggle_explorer(); });
 	c.add("explorer.show", "Show Explorer", "Mod+;", [this] { show_explorer(true); });
@@ -80,7 +80,7 @@ void Layout::init() {
 	c.add("view.theme", "Choose Theme...", "", [this] { open_settings(); });
 	c.add("settings.shortcuts", "Keyboard Shortcuts...", "", [this] { open_settings(SettingsModal::kShortcutsSection); });
 	// the engines: the default one, what is installed, commands, models (Codex, Gemini CLI...)
-	c.add("settings.ai", "Settings: AI Engines... (Claude Code, Codex, Gemini, OpenCode, Kiro)", "", [this] { open_settings(SettingsModal::kAiSection); });
+	c.add("settings.ai", "Settings: AI Engines...", "", [this] { open_settings(SettingsModal::kAiSection); });
 	// the old ids (keymaps, buttons, muscle memory): not listed in the palette (no title)
 	c.add("sidebar.explorer", "", "", [this] { show_explorer(true); });
 	c.add("sidebar.search", "", "", [this] { open_panel(ToolPanel::Search); });
@@ -211,7 +211,7 @@ void Layout::toggle_zen() {
 	}
 	// one pane only: the other split pane comes back as it was
 	if (pane1 != R_INVALID_ID && zen_saved_.pane1) set_visible(pane1, !zen_);
-	app_.claude().set_zen(zen_);
+	app_.sessions().set_zen(zen_);
 	fit_zen();
 	app_.status(zen_ ? "Zen mode (Mod+Alt+Z to leave)" : "");
 }

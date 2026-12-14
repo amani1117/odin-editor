@@ -7,9 +7,9 @@
 #include "browser/inspect.hpp"
 #include "browser/resolver.hpp"
 #include "browser/viewport.hpp"
-#include "claude/agent_view.hpp"
-#include "claude/attachments.hpp"
-#include "claude/claude_sessions.hpp"
+#include "session/agent_view.hpp"
+#include "session/attachments.hpp"
+#include "session/sessions.hpp"
 #include "core/files.hpp"
 #include "core/toast.hpp"
 #include "editor/document_manager.hpp"
@@ -292,14 +292,14 @@ void Browser::init() {
 	auto& c = app_.commands();
 	c.add("browser.open", "Browser: Open...", "", [this] { open({}, {}, true); });
 	c.add("browser.open_session", "Browser: Open Browser for This Session", "", [this] {
-		claude::AgentView* v = app_.claude().focus_view();
+		session::AgentView* v = app_.sessions().focus_view();
 		if (!v) {
-			app_.status("Open a Claude session first: its browser goes with it.");
+			app_.status("Open an AI session first: its browser goes with it.");
 			return;
 		}
 		open({}, v->key(), true);
 	});
-	c.add("browser.pick", "Browser: Pick an Element for Claude (Mod+Shift+C in the page)", "", [this] {
+	c.add("browser.pick", "Browser: Pick an Element for the Agent (Mod+Shift+C in the page)", "", [this] {
 		if (TabPtr t = active_tab()) set_picker(t, !t->picker);
 		else app_.status("Open a browser tab first (Browser: Open...).");
 	});
@@ -751,7 +751,7 @@ Browser::TabPtr Browser::create_tab(const std::string& session) {
 	registry()[tab->id] = tab;
 	FrameHooks hooks;
 	hooks.decode = [](std::string_view base64, Frame& out) {
-		auto bytes = claude::base64_decode(base64);
+		auto bytes = session::base64_decode(base64);
 		int w = 0, h = 0;
 		uint8_t* pixels = bytes ? Rimage_decode(bytes->data(), bytes->size(), &w, &h) : nullptr;
 		if (!pixels) return false;
@@ -884,7 +884,7 @@ void Browser::build_tab(Tab& tab) {
 	});
 	click(tab.session_button, [](Rid, void* u) {
 		TAB_OF(u);
-		if (claude::AgentView* v = self->session_view(*t)) {
+		if (session::AgentView* v = self->session_view(*t)) {
 			v->show();
 			v->focus_composer();
 		}
@@ -960,7 +960,7 @@ void Browser::forget(uint64_t id) {
 	const std::string session = t->session;
 	tabs_.erase(it);
 	if (!session.empty())
-		if (claude::AgentView* v = app_.claude().session_view(session)) update_strip(*v, session);
+		if (session::AgentView* v = app_.sessions().session_view(session)) update_strip(*v, session);
 	// the last tab gone: the browser goes too (nothing runs while no page is open)
 	if (tabs_.empty()) {
 		tick_.cancel();
@@ -1095,14 +1095,14 @@ void Browser::update_toolbar(Tab& tab) {
 		std::string label = "\xE2\x9A\xA0 " + std::to_string(errors + failures);
 		Rbutton_set_text(tab.errors, label.c_str());
 		Rwidget_set_tooltip(tab.errors, std::format("{} console error{} · {} failed request{} — click to send them to {}", errors, errors == 1 ? "" : "s", failures,
-			failures == 1 ? "" : "s", tab.session.empty() ? "the Claude session in front" : "this tab's Claude session").c_str());
+			failures == 1 ? "" : "s", tab.session.empty() ? "the AI session in front" : "this tab's AI session").c_str());
 	}
 	set_visible(tab.session_button, !tab.session.empty());
 	if (!tab.session.empty()) {
 		std::string name = "session";
-		if (claude::AgentView* v = session_view(tab)) {
+		if (session::AgentView* v = session_view(tab)) {
 			(void)v;
-			name = "Claude session";
+			name = "AI session";
 		}
 		Rbutton_set_text(tab.session_button, ("\xE2\x9C\xA6 " + name).c_str());
 	}
@@ -1139,7 +1139,7 @@ void Browser::tick() {
 		}
 		// when the session's agent works (its edits make the dev server reload the page)
 		if (!t->session.empty())
-			if (claude::AgentView* v = app_.claude().session_view(t->session); v && v->busy()) t->agent_busy_at = now();
+			if (session::AgentView* v = app_.sessions().session_view(t->session); v && v->busy()) t->agent_busy_at = now();
 	}
 	update_strips();
 	// ODIN_BROWSER_STATS=1: each tab's frames on stderr every 5 s (measurements)
@@ -1625,9 +1625,9 @@ void Browser::open_menu(Tab& tab) {
 			if (idx < br->menu_actions_.size()) post_ui(br->menu_actions_[idx]);
 		}, this);
 	};
-	claude::AgentView* front = app_.claude().focus_view();
+	session::AgentView* front = app_.sessions().focus_view();
 	if (front && front->key() != tab.session)
-		add("Link to the Claude Session in Front", false, false, [this, weak, key = front->key()] {
+		add("Link to the AI Session in Front", false, false, [this, weak, key = front->key()] {
 			if (TabPtr t = weak.lock()) {
 				t->session = key;
 				update_toolbar(*t);
@@ -1635,12 +1635,12 @@ void Browser::open_menu(Tab& tab) {
 			}
 		});
 	if (!tab.session.empty())
-		add("Unlink from Its Claude Session", false, false, [this, weak] {
+		add("Unlink from Its AI Session", false, false, [this, weak] {
 			if (TabPtr t = weak.lock()) {
 				const std::string old = t->session;
 				t->session.clear();
 				update_toolbar(*t);
-				if (claude::AgentView* v = app_.claude().session_view(old)) update_strip(*v, old);
+				if (session::AgentView* v = app_.sessions().session_view(old)) update_strip(*v, old);
 			}
 		});
 	add("Send Console Errors to the Session", false, false, [this, weak] {
@@ -1733,16 +1733,16 @@ void Browser::picked(const TabPtr& tab, int backend_node) {
 	});
 }
 
-claude::AgentView* Browser::session_view(const Tab& tab) const {
+session::AgentView* Browser::session_view(const Tab& tab) const {
 	if (!tab.session.empty())
-		if (claude::AgentView* v = app_.claude().session_view(tab.session); v && v->valid()) return v;
+		if (session::AgentView* v = app_.sessions().session_view(tab.session); v && v->valid()) return v;
 	return nullptr;
 }
 
 std::vector<std::string> Browser::source_roots(const Tab& tab) const {
 	std::vector<std::string> roots;
-	if (claude::AgentView* v = session_view(tab)) roots.push_back(files::generic(v->session().cwd()));
-	else if (claude::AgentView* f = app_.claude().focus_view()) roots.push_back(files::generic(f->session().cwd()));
+	if (session::AgentView* v = session_view(tab)) roots.push_back(files::generic(v->session().cwd()));
+	else if (session::AgentView* f = app_.sessions().focus_view()) roots.push_back(files::generic(f->session().cwd()));
 	for (const auto& r : app_.workspace().roots().list()) {
 		const std::string p = files::generic(r.path);
 		// a root inside another one is searched with it
@@ -1799,17 +1799,17 @@ void Browser::deliver_pick(const TabPtr& tab, PickedElement element) {
 			if (alive.expired() || !t) return;
 			const std::string label = chip_label(*shared, candidates);
 			const std::string md = context_markdown(*shared, candidates, roots.empty() ? std::string() : roots.front());
-			claude::AgentView* v = session_view(*t);
-			if (!v) v = app_.claude().focus_view();
+			session::AgentView* v = session_view(*t);
+			if (!v) v = app_.sessions().focus_view();
 			if (!v) {
 				Rclipboard_set_text(md.c_str());
-				app_.status("{}: no Claude session is open; the element's details are on the clipboard.", label);
+				app_.status("{}: no AI session is open; the element's details are on the clipboard.", label);
 				return;
 			}
 			v->attach_context(label, md, shared->screenshot_png);
 			v->show();
 			v->focus_composer();
-			app_.status("{} is in the Claude composer: say what to change and press Enter.", label);
+			app_.status("{} is in the session's composer: say what to change and press Enter.", label);
 		});
 	});
 }
@@ -1890,12 +1890,12 @@ void Browser::send_errors(const TabPtr& tab) {
 		app_.status("No console errors or failed requests on this page.");
 		return;
 	}
-	claude::AgentView* v = session_view(*tab);
-	if (!v) v = app_.claude().focus_view();
+	session::AgentView* v = session_view(*tab);
+	if (!v) v = app_.sessions().focus_view();
 	const std::string md = errors_text(*tab);
 	if (!v) {
 		Rclipboard_set_text(md.c_str());
-		app_.status("No Claude session is open: the errors are on the clipboard.");
+		app_.status("No AI session is open: the errors are on the clipboard.");
 		return;
 	}
 	const int n = tab->errors_now(), f = tab->failures_now();
@@ -1909,10 +1909,10 @@ void Browser::update_strips() {
 	for (const auto& t : tabs_)
 		if (!t->session.empty()) sessions.insert(t->session);
 	for (const std::string& s : sessions)
-		if (claude::AgentView* v = app_.claude().session_view(s); v && v->valid()) update_strip(*v, s);
+		if (session::AgentView* v = app_.sessions().session_view(s); v && v->valid()) update_strip(*v, s);
 }
 
-void Browser::update_strip(claude::AgentView& view, const std::string& session) {
+void Browser::update_strip(session::AgentView& view, const std::string& session) {
 	const Rid root = view.root();
 	if (root == R_INVALID_ID) return;
 	const Rid chip = Rwidget_find(root, "agent.browser.chip");
@@ -1934,7 +1934,7 @@ void Browser::update_strip(claude::AgentView& view, const std::string& session) 
 					auto* self = static_cast<Browser*>(u);
 					// the session whose chip it is: the view holding the button
 					for (const auto& t : self->tabs_) {
-						claude::AgentView* v = self->session_view(*t);
+						session::AgentView* v = self->session_view(*t);
 						if (v && Rwidget_find(v->root(), "agent.browser.chip") == button) {
 							self->show(*t);
 							return;
@@ -2004,7 +2004,7 @@ bool Browser::route(const std::string& url, bool mod_click) {
 	if (route_link(url, settings_.links, mod_click) != LinkTarget::Internal) return false;
 	// a link of a session's chat goes to that session's browser when it has one
 	std::string session;
-	if (claude::AgentView* v = app_.claude().focus_view()) {
+	if (session::AgentView* v = app_.sessions().focus_view()) {
 		for (const auto& t : tabs_)
 			if (t->session == v->key()) session = v->key();
 	}
@@ -2022,7 +2022,7 @@ void Browser::run_output(const std::string& target, std::string_view line, bool 
 	(void)remote; // a remote's URL is mapped to its forwarded port when it opens (navigate)
 	app_.toast().show(Toast::Kind::Info, std::format("{} serves {}", target, url), "Open in Browser", [this, url] {
 		std::string session;
-		if (claude::AgentView* v = app_.claude().focus_view()) session = v->key();
+		if (session::AgentView* v = app_.sessions().focus_view()) session = v->key();
 		open(url, session, true);
 	}, 12.0);
 }
@@ -2042,7 +2042,7 @@ void Browser::file_saved() {
 // ---------------------------------------------------------------------------
 
 std::string Browser::resolve_session(const Json& params) const {
-	return app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+	return app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
 }
 
 Browser::TabPtr Browser::tool_tab(const Json& params) const { return tab_for(resolve_session(params)); }
@@ -2206,7 +2206,7 @@ void Browser::test(const std::string& command) {
 	const std::string what = command.substr(0, colon), arg = colon == std::string::npos ? std::string() : command.substr(colon + 1);
 	if (what == "open") open(arg, {}, true);
 	else if (what == "session") { // the page for the session in front
-		claude::AgentView* v = app_.claude().focus_view();
+		session::AgentView* v = app_.sessions().focus_view();
 		open(arg, v ? v->key() : std::string(), true);
 	} else if (what == "picker") {
 		if (TabPtr t = active_tab()) set_picker(t, true);
@@ -2284,7 +2284,7 @@ void Browser::test(const std::string& command) {
 		std::fprintf(stderr, "[browser-probe] at %.3f,%.3f scale %.3f view %.2fx%.2f rect %.2f,%.2f %.2fx%.2f css %.0fx%.0f frame %dx%d\n", vx, vy, scale, t->view_w,
 			t->view_h, t->rect_x, t->rect_y, t->rect_w, t->rect_h, t->css_w, t->css_h, t->frame_w, t->frame_h);
 		send(t, "Page.captureScreenshot", Json::object({ { "format", "png" } }), [arg](const Json& r, const std::string&) {
-			if (auto bytes = claude::base64_decode(r["data"].as_string()))
+			if (auto bytes = session::base64_decode(r["data"].as_string()))
 				if (FILE* f = std::fopen(arg.c_str(), "wb")) {
 					std::fwrite(bytes->data(), 1, bytes->size(), f);
 					std::fclose(f);

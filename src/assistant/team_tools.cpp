@@ -137,6 +137,15 @@ void put_back(const Snapshot& snap) {
 }
 
 std::string tools_text(const std::vector<std::string>& tools) { return tools.empty() ? std::string("every tool") : join(tools); }
+std::string skills_text(const std::vector<std::string>& skills) { return skills.empty() ? std::string("none") : join(skills); }
+// "deploy is not on Antigravity": a declared skill its engine lacks (a warning, never an error)
+std::vector<std::string> skill_warnings(const team::Teammate& t, const std::string& default_engine, const std::vector<team::EngineSkills>& by_engine) {
+	const team::EngineSkills* on = team::skills_of(by_engine, t.engine.empty() ? default_engine : t.engine);
+	std::vector<std::string> out;
+	for (const std::string& m : team::missing_skills(t, on))
+		out.push_back(std::format("{} is not on {}: {} is told to do that part another way", m, on->name, t.name.empty() ? t.id : t.name));
+	return out;
+}
 
 std::string on_off(bool b) { return b ? "on" : "off"; }
 
@@ -331,14 +340,20 @@ std::string runs_on_text(const std::string& engine, const std::string& model, co
 Json team_list(TeamStore& store) {
 	const std::vector<team::Teammate> team = store.members();
 	const std::string def = store.default_engine();
+	const std::vector<team::EngineSkills> by_engine = store.engine_skills();
 	Json list = Json::array();
 	for (const auto& t : team) {
 		Json tools = Json::array();
 		for (const auto& tool : t.tools) tools.push(tool);
+		Json skills = Json::array(), warnings = Json::array();
+		for (const auto& skill : t.skills) skills.push(skill);
+		for (const auto& w : skill_warnings(t, def, by_engine)) warnings.push(w);
 		Json one = Json::object({ { "id", t.id }, { "name", t.name }, { "role", t.role }, { "source", source_of(t) }, { "enabled", t.enabled },
 			{ "engine", t.engine }, { "model", t.model }, { "effective_engine", t.engine.empty() ? def : t.engine },
 			{ "effective_model", t.model.empty() ? std::string("default") : t.model }, { "tools", t.tools.empty() ? Json("all") : std::move(tools) },
 			{ "description", cut(t.description, 160) } });
+		if (!t.skills.empty()) one.set("skills", std::move(skills));
+		if (warnings.size() > 0) one.set("skill_warnings", std::move(warnings));
 		if (t.orchestrator) one.set("orchestrator", true);
 		if (!t.plugin.empty()) one.set("plugin", t.plugin);
 		if (!store.owns_file(t)) {
@@ -497,10 +512,15 @@ Change teammate_set(TeamStore& store, const Json& args) {
 		const bool all = tools.empty() || (tools.size() == 1 && (tools[0] == "all" || tools[0] == "*"));
 		after.tools = all ? std::vector<std::string>{} : tools;
 	}
+	if (args.has("skills") && !args["skills"].is_null()) {
+		std::vector<std::string> skills = strings_of(args["skills"]);
+		if (skills.size() == 1 && skills[0] == "none") skills.clear();
+		after.skills = skills;
+	}
 	const bool run_changed = after.engine != before.engine || after.model != before.model;
 	const bool enabled_changed = after.enabled != before.enabled;
 	const bool role_changed = after.role != before.role;
-	const bool definition_changed = after.description != before.description || after.tools != before.tools;
+	const bool definition_changed = after.description != before.description || after.tools != before.tools || after.skills != before.skills;
 	if (!run_changed && !enabled_changed && !role_changed && !definition_changed) {
 		c.done = std::format("Nothing changes: {} already runs on {}{}.", before.name, runs_on_text(before.engine, before.model, engines, "the session's engine, default model"),
 			before.enabled ? "" : " (disabled)");
@@ -528,8 +548,13 @@ Change teammate_set(TeamStore& store, const Json& args) {
 			return c;
 		}
 		if (!write_file) {
-			c.error = std::format("{} is your Claude Code agent ({}): its description and tools live in that file, which Claude Code uses everywhere, "
-								  "not only in Odin. Ask the user first; with their yes call teammate_set again with write_file: true.", before.name, file);
+			// the engine whose agent file it is: the one whose folders it was found in (its discovery's), else the
+			// engine whose configuration the team reads, else as its file says
+			std::string owner = before.origin.empty() ? std::string() : engine_name(engines, before.origin);
+			if (owner.empty()) owner = store.config_engine_name();
+			if (owner.empty()) owner = file.find("/.kiro/") != std::string::npos || before.file.extension() == ".json" ? "Kiro" : "Claude Code";
+			c.error = std::format("{} is your {} agent ({}): its description, tools and skills live in that file, which {} uses everywhere, "
+								  "not only in Odin. Ask the user first; with their yes call teammate_set again with write_file: true.", before.name, owner, file, owner);
 			return c;
 		}
 	}
@@ -561,6 +586,11 @@ Change teammate_set(TeamStore& store, const Json& args) {
 		c.diff.push_back("tools: " + tools_text(before.tools) + kArrow + tools_text(after.tools));
 		short_changes.push_back("tools " + tools_text(after.tools));
 	}
+	if (after.skills != before.skills) {
+		c.diff.push_back("skills: " + skills_text(before.skills) + kArrow + skills_text(after.skills));
+		short_changes.push_back("skills " + skills_text(after.skills));
+	}
+	for (const std::string& w : skill_warnings(after, def, store.engine_skills())) c.notes.push_back(w);
 	if (owned) c.diff.push_back("saved in its file: " + file);
 	else if (definition_changed) c.diff.push_back("rewrites your agent's file: " + file);
 	else c.diff.push_back(std::format("an Odin override ({} agent): {} stays as it is", source_of(before), before.file.empty() ? std::string("its definition") : files::generic(before.file)));
@@ -606,6 +636,7 @@ Change teammate_create(TeamStore& store, const Json& args) {
 		const bool all = tools.size() == 1 && (tools[0] == "all" || tools[0] == "*");
 		t.tools = all ? std::vector<std::string>{} : tools;
 	}
+	if (args.has("skills") && !args["skills"].is_null()) t.skills = strings_of(args["skills"]);
 	t.instructions = trim(args["instructions"].as_string());
 	if (t.instructions.empty()) {
 		t.instructions = std::format("You are {}, the team's {}. {}\n\nDo only that job. When you finish, report back in a few lines: what you did, "
@@ -655,6 +686,8 @@ Change teammate_create(TeamStore& store, const Json& args) {
 	c.diff.push_back("description: \"" + cut(t.description, 90) + "\"");
 	c.diff.push_back("runs on: " + runs_on_text(t.engine, t.model, engines, "the session's engine, default model"));
 	c.diff.push_back("tools: " + tools_text(t.tools));
+	if (!t.skills.empty()) c.diff.push_back("skills: " + skills_text(t.skills));
+	for (const std::string& w : skill_warnings(t, def, store.engine_skills())) c.notes.push_back(w);
 	c.diff.push_back(std::format("look: {} {} {}", t.emoji, t.mascot, t.color));
 	c.diff.push_back("saved in: " + file);
 	c.title = std::format("Add {} to the team?", t.name);

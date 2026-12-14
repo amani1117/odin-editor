@@ -86,6 +86,8 @@ public:
 	virtual void workspace(const std::string& cwd, const std::string& base, std::function<void(WorkspaceInfo)> done) { (void)cwd, (void)base, done({}); }
 	// the project's rules for an engine that does not read CLAUDE.md itself
 	virtual std::string rules(const std::string& cwd, const std::string& engine, std::string& source) { return project_rules(cwd, engine, source); }
+	// what a bot is told of its skills on the engine it runs on (team::skills_handoff), "" nothing
+	virtual std::string skills(const std::string& teammate, const std::string& engine) { (void)teammate, (void)engine; return {}; }
 	// the graph of a session changed (save it, redraw)
 	virtual void graph_changed(const std::string& session) { (void)session; }
 	// a delegation started / progressed / ended (the caller's chat shows it as the teammate's bubble)

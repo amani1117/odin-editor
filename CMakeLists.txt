@@ -278,17 +278,19 @@ set(EDITOR_DAEMON_SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/src/routines/routine_model.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/core/toml_edit.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/core/config.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/engine/engine_catalog.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/engine/engine_quick.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/core/environment.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/core/power.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/core/png_encode.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/approval_rules.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/builds.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/activity.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/claude_model.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/agent_protocol.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/attachments.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/text_fit.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/usage_limit.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/session/approval_rules.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/session/builds.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/session/activity.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/session/session_model.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/session/attachments.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/session/text_fit.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/session/usage_limit.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/ci/ci_model.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/run/docker_model.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/team/teammate.cpp

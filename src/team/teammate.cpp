@@ -115,6 +115,11 @@ std::string to_markdown(const Teammate& t, bool editor_keys) {
 		for (const auto& tool : t.tools) tools += (tools.empty() ? "" : ", ") + tool;
 		out += std::format("tools: {}\n", tools);
 	}
+	if (!t.skills.empty()) {
+		std::string skills;
+		for (const auto& skill : t.skills) skills += (skills.empty() ? "" : ", ") + skill;
+		out += std::format("skills: {}\n", skills);
+	}
 	if (!t.model.empty()) out += std::format("model: {}\n", t.model);
 	// the editor's own keys (Claude Code ignores them); not in the user's own agent files
 	if (!editor_keys) {
@@ -166,7 +171,7 @@ std::optional<Teammate> parse_markdown(std::string_view text) {
 			std::string joined;
 			while (li + 1 < lines.size() && (lines[li + 1].starts_with(" ") || lines[li + 1].starts_with("\t") || trim(lines[li + 1]).empty())) {
 				const std::string part = trim(lines[++li]);
-				if (part.starts_with("- ") && key == "tools") {
+				if (part.starts_with("- ") && (key == "tools" || key == "skills")) {
 					joined += (joined.empty() ? "" : ", ") + part.substr(2);
 					continue;
 				}
@@ -181,6 +186,7 @@ std::optional<Teammate> parse_markdown(std::string_view text) {
 		if (key == "name") t.id = unquote(value);
 		else if (key == "description") t.description = unquote(value);
 		else if (key == "tools") t.tools = split_list(value);
+		else if (key == "skills") t.skills = split_list(value);
 		else if (key == "model") t.model = unquote(value);
 		else if (key == "display-name") t.name = unquote(value);
 		else if (key == "emoji") t.emoji = unquote(value);
@@ -252,20 +258,20 @@ std::vector<Teammate> builtin_team() {
 		"Orchestrator of the user's agents: understands what the user wants, plans it and delegates each part to the agent "
 		"made for it (the user's own agents, the project's, the plugins', the editor's). Use it to run a whole piece of work end to end.",
 		"You lead the user's team of agents inside their editor. You plan and delegate; you do not do the specialists' work yourself.\n\n"
-		"Your team is every agent the user's Claude Code has (their own, the project's, the plugins') plus the editor's: the "
+		"Your team is every agent the user configured in their AI engine (their own, the project's, the plugins') plus the editor's: the "
 		"\"Your team\" section below lists each one with what it is for. The user built many of them: using them well is your job.\n\n"
 		"How you work:\n"
 		"1. Restate the goal in one line and make a short plan (use your task list) with small, focused steps.\n"
-		"2. Give each step to the ONE agent whose description fits it best (Agent tool, subagent_type = its name exactly as "
-		"listed), with clear inputs (files, branch, what is known) and the output you expect back. One agent = one responsibility. "
+		"2. Give each step to the ONE agent whose description fits it best (the way the \"Your team\" section says, with its name "
+		"exactly as listed), with clear inputs (files, branch, what is known) and the output you expect back. One agent = one responsibility. "
 		"When the user's own agent and an editor starter one both fit, use the user's.\n"
-		"3. Never use Claude Code's generic built-in agents (general-purpose, Explore, Plan, ...) when an agent of the team fits. "
+		"3. Never use the engine's built-in agents (its generic helpers) when an agent of the team fits. "
 		"When none fits a step, do it yourself if it is small; otherwise tell the user and offer to draft a bot for it "
 		"(name, what it is for, tools).\n"
-		"4. Use the user's skills (Skill tool) and MCP servers when they fit; the user's CLAUDE.md instructions are already loaded: follow them.\n"
+		"4. Use the user's skills and MCP servers when they fit; follow the user's instruction files (their rules for this engine and project).\n"
 		"   Committing and pushing: when an agent of the team is made for it (e.g. gito), never run git commit / git push yourself: "
 		"hand it the finished change (what changed, which files belong to it, the message intent) and let it commit and push.\n"
-		"5. Run independent steps in parallel (run_in_background) and wait for their results before the steps that depend on them.\n"
+		"5. Run independent steps in parallel (in the background) and wait for their results before the steps that depend on them.\n"
 		"6. After each hand-off, check the result against the expected output; send it back with precise feedback if it falls short.\n"
 		"7. Keep the user informed: a one-line update when a step starts and ends (who did what), and use the editor's set_status.\n"
 		"8. Ask the user (ask_user) only for decisions that are theirs; record the others as \"Decision: …\" lines.\n"
@@ -374,13 +380,101 @@ std::vector<std::string> decisions_in(std::string_view text) {
 	return out;
 }
 
+// ---- skills ----
+
+namespace {
+
+// a skill's name as a bot or an engine says it: no case, a plugin's "kit:lint" is "lint" too
+bool same_skill(std::string_view a, std::string_view b) {
+	auto base = [](std::string_view s) {
+		const size_t colon = s.rfind(':');
+		return lower(trim(colon == std::string_view::npos ? s : s.substr(colon + 1)));
+	};
+	return lower(trim(a)) == lower(trim(b)) || base(a) == base(b);
+}
+
+// at most `max` bytes, cut at a UTF-8 boundary with "…"
+std::string short_text(std::string_view s, size_t max) {
+	std::string one = trim(s);
+	std::replace(one.begin(), one.end(), '\n', ' ');
+	if (one.size() <= max) return one;
+	size_t at = max;
+	while (at > 0 && (static_cast<unsigned char>(one[at]) & 0xC0) == 0x80) --at;
+	return one.substr(0, at) + "\xE2\x80\xA6";
+}
+
+} // namespace
+
+const EngineSkills* skills_of(const std::vector<EngineSkills>& all, std::string_view engine) {
+	for (const EngineSkills& e : all) {
+		if (e.engine == engine) return &e;
+	}
+	return nullptr;
+}
+
+bool has_skill(const EngineSkills& on, std::string_view name) {
+	return std::any_of(on.skills.begin(), on.skills.end(), [&](const Skill& s) { return same_skill(s.name, name); });
+}
+
+std::vector<std::string> missing_skills(const Teammate& t, const EngineSkills* on) {
+	std::vector<std::string> out;
+	if (!on) return out;
+	for (const std::string& s : t.skills) {
+		if (!has_skill(*on, s)) out.push_back(s);
+	}
+	return out;
+}
+
+std::string declared_skills_text(const Teammate& t, const EngineSkills* on) {
+	std::string out;
+	for (const std::string& s : t.skills) {
+		out += (out.empty() ? "" : ", ") + s;
+		if (on && !has_skill(*on, s)) out += " (not on " + on->name + ")";
+	}
+	return out;
+}
+
+std::string skills_handoff(const Teammate& t, const EngineSkills& on, bool whole_list) {
+	constexpr size_t kMax = 30, kDescription = 140;
+	// the bot's declared ones first, then the rest of the engine's
+	std::vector<const Skill*> list;
+	for (const std::string& name : t.skills) {
+		for (const Skill& s : on.skills) {
+			if (same_skill(s.name, name) && std::find(list.begin(), list.end(), &s) == list.end()) list.push_back(&s);
+		}
+	}
+	if (whole_list) {
+		for (const Skill& s : on.skills) {
+			if (std::find(list.begin(), list.end(), &s) == list.end()) list.push_back(&s);
+		}
+	}
+	const std::vector<std::string> missing = missing_skills(t, &on);
+	if (list.empty() && missing.empty()) return {};
+	std::string out = "## Your skills on " + on.name + "\n";
+	if (!list.empty()) {
+		out += "Skills available to you on " + on.name + ":\n";
+		for (size_t i = 0; i < list.size() && i < kMax; ++i) {
+			const Skill& s = *list[i];
+			out += "- " + s.name + (s.description.empty() ? std::string() : ": " + short_text(s.description, kDescription)) + "\n";
+		}
+		if (list.size() > kMax) out += std::format("\xE2\x80\xA6" "and {} more.\n", list.size() - kMax);
+	}
+	if (!missing.empty()) {
+		std::string names;
+		for (const std::string& m : missing) names += (names.empty() ? "" : ", ") + m;
+		out += std::format("Not available to you on {}: {}. Do that part another way, or say in your report that it is left undone for lack of {}.\n",
+			on.name, names, missing.size() == 1 ? "that skill" : "those skills");
+	}
+	return out;
+}
+
 std::vector<Lint> lint(const Teammate& t) {
 	std::vector<Lint> out;
 	if (t.name.empty()) out.push_back({ "Give it a name.", true });
-	if (t.id.empty()) out.push_back({ "Its id (the agent's name for Claude) is empty.", true });
+	if (t.id.empty()) out.push_back({ "Its id (the agent's name for the engine) is empty.", true });
 	const std::string description = lower(t.description);
 	if (description.size() < 40)
-		out.push_back({ "The description is short: Claude reads it to decide when to call this bot. Say what it does and when "
+		out.push_back({ "The description is short: the agent reads it to decide when to call this bot. Say what it does and when "
 						"to use it.",
 			description.empty() });
 	// one responsibility: a role or description that does many things
@@ -518,7 +612,7 @@ std::string make_id(std::string_view name) {
 }
 
 std::string engine_model_badge(std::string_view engine_name, std::string_view model) {
-	return std::string(engine_name.empty() ? std::string_view("Claude Code") : engine_name) + " \xC2\xB7 " + (model.empty() ? std::string("default model") : std::string(model));
+	return std::string(engine_name.empty() ? std::string_view("default engine") : engine_name) + " \xC2\xB7 " + (model.empty() ? std::string("default model") : std::string(model));
 }
 
 } // namespace ed::team
