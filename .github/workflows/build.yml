@@ -89,7 +89,8 @@ jobs:
         run: |
           sudo apt-get update
           # X11 headers for Raven; Wayland and Vulkan are loaded at run time
-          sudo apt-get install -y --no-install-recommends libx11-dev ninja-build g++-13 xvfb
+          # libcurl: sentry-native's transport on Linux (built in when the ODIN_SENTRY_DSN secret is set)
+          sudo apt-get install -y --no-install-recommends libx11-dev libcurl4-openssl-dev ninja-build g++-13 xvfb
           echo "CC=gcc-13" >> "$GITHUB_ENV"
           echo "CXX=g++-13" >> "$GITHUB_ENV"
 

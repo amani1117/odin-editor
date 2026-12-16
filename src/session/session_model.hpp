@@ -13,6 +13,9 @@
 //   Notification (permission / idle / input)                    -> Waiting
 //   Stop / SessionEnd / SessionStart, the process exiting       -> Stopped
 #pragma once
+#include <optional>
+
+#include "engine/engine_catalog.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -274,5 +277,14 @@ struct ChangesDiagnosis {
 	size_t scope_filter = 0;
 };
 std::string diagnosis_report(const ChangesDiagnosis& d);
+
+// "AI: Resume Session by ID…": what the user pasted, `claude --resume <id>`, `codex resume <id>`,
+// `agy --conversation <id>`, `kiro-cli chat --resume-id <id>`, `opencode --session <id>` (each
+// profile's resume_args, or its command / program name first), or the id alone (engine "": any).
+// nullopt: no id in it.
+struct ResumeRef {
+	std::string engine, id;
+};
+std::optional<ResumeRef> parse_resume_ref(std::string_view text, const std::vector<engine::EngineProfile>& profiles);
 
 } // namespace ed::session

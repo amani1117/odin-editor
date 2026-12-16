@@ -234,11 +234,40 @@ void test_head_branch(const fs::path& dir) {
 
 } // namespace
 
+// "AI: Resume Session by ID…": the id out of what the user pasted, and its engine
+static void test_resume_ref() {
+	std::vector<engine::EngineProfile> profiles(3);
+	profiles[0].id = "claude";
+	profiles[0].command = "claude";
+	profiles[0].resume_args = { "claude", "--resume", "{id}" };
+	profiles[1].id = "codex";
+	profiles[1].command = "codex-acp";
+	profiles[1].resume_args = { "codex", "resume", "{id}" };
+	profiles[2].id = "kiro";
+	profiles[2].command = "kiro-cli";
+	profiles[2].resume_args = { "kiro-cli", "chat", "--resume-id", "{id}" };
+	auto ref = parse_resume_ref("claude --resume 3f2a9c1e-77b0-4d2e-9a11-0c5b8f1d2e3a", profiles);
+	CHECK(ref && ref->engine == "claude" && ref->id == "3f2a9c1e-77b0-4d2e-9a11-0c5b8f1d2e3a");
+	ref = parse_resume_ref("  $ codex resume 019a7c2e-1111-7222-8333-444455556666\n", profiles);
+	CHECK(ref && ref->engine == "codex" && ref->id == "019a7c2e-1111-7222-8333-444455556666");
+	ref = parse_resume_ref("C:\\Users\\me\\AppData\\Roaming\\npm\\codex.cmd resume abcd-1234", profiles);
+	CHECK(ref && ref->engine == "codex" && ref->id == "abcd-1234");
+	ref = parse_resume_ref("kiro-cli chat --resume-id=sess-42abc", profiles);
+	CHECK(ref && ref->engine == "kiro" && ref->id == "sess-42abc");
+	ref = parse_resume_ref("claude -r 'abc12345'", profiles); // another flag: the last word
+	CHECK(ref && ref->engine == "claude" && ref->id == "abc12345");
+	ref = parse_resume_ref("019a7c2e-1111", profiles); // the id alone: any engine
+	CHECK(ref && ref->engine.empty() && ref->id == "019a7c2e-1111");
+	CHECK(!parse_resume_ref("codex resume", profiles));
+	CHECK(!parse_resume_ref("   ", profiles));
+}
+
 int main() {
 	const fs::path dir = fs::temp_directory_path() / "editor_session_names_test";
 	std::error_code error;
 	fs::remove_all(dir, error);
 	fs::create_directories(dir);
+	test_resume_ref();
 	test_derive_basic();
 	test_derive_mentions_and_attachments();
 	test_derive_markdown_and_code();

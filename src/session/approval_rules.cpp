@@ -281,7 +281,13 @@ bool rule_matches(const ApprovalRule& rule, const ApprovalAsk& ask) {
 	return spec_matches(ask.tool, rule.spec, ask.input, root);
 }
 
-std::optional<ApprovalRule::Decision> decide(const std::vector<ApprovalRule>& rules, const ApprovalAsk& ask) {
+bool bypass_allows(const ApprovalAsk& ask) {
+	if (ask.tool == "AskUserQuestion" || ask.tool == "ExitPlanMode") return false;
+	if (ask.tool == "Bash" && dangerous_command(ask.input["command"].as_string())) return false;
+	return true;
+}
+
+std::optional<ApprovalRule::Decision> decide(const std::vector<ApprovalRule>& rules, const ApprovalAsk& ask, bool bypass) {
 	if (ask.tool == "AskUserQuestion" || ask.tool == "ExitPlanMode") return std::nullopt; // the user's own answer
 	std::optional<ApprovalRule::Decision> out;
 	for (const ApprovalRule& r : rules) {
@@ -289,6 +295,7 @@ std::optional<ApprovalRule::Decision> decide(const std::vector<ApprovalRule>& ru
 		if (r.decision == ApprovalRule::Decision::Deny) return r.decision;
 		out = r.decision;
 	}
+	if (!out && bypass && bypass_allows(ask)) return ApprovalRule::Decision::Allow;
 	return out;
 }
 

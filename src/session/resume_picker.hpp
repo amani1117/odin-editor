@@ -22,6 +22,7 @@
 // listed, a name that does not convert) skips that folder, never ends the program.
 #pragma once
 
+#include "engine/engine_catalog.hpp"
 #include "session/session_model.hpp"
 #include "session/folder_picker.hpp"
 
@@ -30,6 +31,8 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
+#include <string_view>
 #include <string>
 #include <vector>
 

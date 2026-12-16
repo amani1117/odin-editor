@@ -190,7 +190,11 @@ every server); a change goes through the tool's own CLI or is reported unsupport
 hides the buttons, the tool says why). Environment values never leave the tool's file: only
 their names are listed. The permission mode is the editor's: `[ai.engines.<id>] permission_mode`
 in `editor.toml` (the editor's modes that map onto the engine's own; `bypassPermissions` is
-never offered as a default), applied to new sessions of that engine. Everything that reads or
+never offered as a default), applied to new sessions of that engine. The one way to bypass on
+every engine is Settings › AI's *Bypass permissions* switch (`[ai] bypass_permissions`): open and
+new sessions (not background runs, not plan mode) go to the engine's bypass mode, also after an
+engine switch, and Odin's approver allows what an engine still asks (Kiro has no modes at all),
+except questions and destructive commands; a Deny rule still wins. Everything that reads or
 runs is on a worker (`run_async_slow`), when the window opens on a tab or on ↻ Refresh; nothing
 runs while it is closed. Tests: `tests/unit_engine_setup.cpp` with `tests/fakes/fake_mcp_cli.py`.
 

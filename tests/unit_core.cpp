@@ -129,6 +129,13 @@ void test_config(const ed::fs::path& dir) {
 	ed::Config both;
 	both.load_file(sessions);
 	CHECK(both.claude_show_in_explorer && both.claude_integration_panel);
+	// [ai] bypass_permissions (Settings › AI)
+	CHECK(!both.ai_bypass_permissions);
+	const ed::fs::path ai_toml = dir / "ai.toml";
+	CHECK(ed::files::write(ai_toml, "[ai]\nengine = \"agy\"\nbypass_permissions = true\n"));
+	ed::Config ai_cfg;
+	ai_cfg.load_file(ai_toml);
+	CHECK(ai_cfg.ai_engine == "agy" && ai_cfg.ai_bypass_permissions);
 	// a missing file changes nothing
 	ed::Config untouched;
 	untouched.load_file(dir / "missing.toml");

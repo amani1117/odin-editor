@@ -140,6 +140,7 @@ void Config::load_file(const fs::path& path) {
 			if (key == "patterns") build_patterns = array(raw);
 		} else if (section == "ai") {
 			if (key == "engine") ai_engine = value;
+			else if (key == "bypass_permissions") ai_bypass_permissions = as_bool(value);
 			else if (key == "keep_awake") ai_keep_awake = as_bool(value);
 			else if (key == "stall_minutes") ai_stall_minutes = std::clamp(std::atoi(value.c_str()), 0, 24 * 60);
 			else if (key == "auto_resume") ai_auto_resume = as_bool(value);

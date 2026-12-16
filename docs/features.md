@@ -13,7 +13,10 @@ engines and ids, ↑↓ move across both lists, Tab jumps between them. "AI: Swi
 project, any engine)" (`Mod+Shift+R`) is the same sheet with only the sessions. The list also has
 the sessions an engine's own CLI kept outside Odin where Odin can read them (Codex's
 `~/.codex/sessions`, read only): opening one shows a copy of its conversation and the next message
-resumes it. A session resumes on its own engine; Mod+Enter (and the panel's and the tab's Terminal
+resumes it. "AI: Resume Session by ID…" takes an id or the resume line an engine printed
+(`claude --resume <id>`, `codex resume <id>`, `agy --conversation <id>`, `kiro-cli chat --resume-id
+<id>`, `opencode --session <id>`): it finds the session in every engine's history (its folder and
+engine) and opens it; one no history has is resumed by that engine in the current folder. A session resumes on its own engine; Mod+Enter (and the panel's and the tab's Terminal
 button) continues it in a terminal with its engine's own CLI (`claude --resume`, `codex resume`,
 `agy --conversation`, `kiro-cli chat --resume-id`, `opencode --session`: the profile's
 `resume_args`), hidden for an engine without one (Gemini CLI). The sidebar shows the session's

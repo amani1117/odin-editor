@@ -188,6 +188,8 @@ void Sessions::init() {
 		ensure_picker();
 		picker_->open(session::ResumePicker::Mode::Switch);
 	});
+	// a session by its id, or the resume line an engine printed (claude --resume <id>, codex resume <id>)
+	c.add("claude.resume_id", "AI: Resume Session by ID\xE2\x80\xA6 (claude --resume, codex resume, any engine)", "", [this] { resume_by_id(); });
 	c.add("claude.switch", "AI: Switch Session\xE2\x80\xA6", "", [this] {
 		ensure_picker();
 		picker_->open(session::ResumePicker::Mode::Switch);
@@ -402,6 +404,12 @@ void Sessions::engine_changed() {
 	activity_changed(); // the Bots Board, Background: their cards name the engine
 }
 
+void Sessions::apply_bypass() {
+	const bool on = app_.config().ai_bypass_permissions;
+	for (const auto& v : views_)
+		if (v && v->valid() && !is_background(v->key())) v->apply_bypass(on);
+}
+
 size_t Sessions::open_session_count() const {
 	size_t n = 0;
 	for (const auto& v : views_)
@@ -587,6 +595,41 @@ void Sessions::focus_session(const std::string& claude_id, const fs::path& cwd) 
 	std::error_code error;
 	if (fs::exists(transcript, error)) past.transcript = files::generic(transcript);
 	resume_past(past, false);
+}
+
+void Sessions::resume_by_id(std::string text) {
+	if (text.empty()) {
+		const auto typed = prompt_text(app_.window(), "Resume Session", "A session id, or the resume command an engine printed (claude --resume <id>, codex resume <id>):", "");
+		if (!typed || typed->empty()) return;
+		text = *typed;
+	}
+	const std::optional<session::ResumeRef> ref = session::parse_resume_ref(text, engine::Registry::get().profiles());
+	if (!ref) {
+		app_.status("No session id in that: paste the id, or a line like `codex resume <id>`.");
+		return;
+	}
+	const std::vector<session::HistoryRoot> roots = session::history_roots();
+	const fs::path here = app_.workspace().current_root();
+	app_.status("Looking for session {}\xE2\x80\xA6", ref->id);
+	run_async([this, alive = std::weak_ptr<bool>(alive_), roots, ref = *ref, here] {
+		// every engine's history: where it ran, on which engine, its name
+		std::optional<session::PastSession> found;
+		for (session::PastSession& p : session::scan_histories(roots)) {
+			if (p.id != ref.id) continue;
+			if (!ref.engine.empty() && engine::record_engine(p.engine) != ref.engine) continue;
+			found = std::move(p);
+			break;
+		}
+		post_ui([this, alive, ref, here, found = std::move(found)] {
+			if (const auto a = alive.lock(); !a || !*a) return;
+			if (found) return resume_past(*found, false);
+			if (ref.engine.empty())
+				return app_.status("No session {} in any engine's history: paste the engine's resume line (e.g. `codex resume {}`) to resume it here.", ref.id, ref.id);
+			// not in a history the editor reads: the engine resumes it by its id, in this folder
+			if (here.empty()) return app_.status("Open a folder first: {} resumes the session in it.", engine::Registry::get().short_name(ref.engine));
+			resume_session(ref.id, ref.engine, files::generic(here), {});
+		});
+	});
 }
 
 void Sessions::resume_claude_session(const std::string& claude_id, const std::string& cwd, const std::string& title) {

@@ -162,7 +162,8 @@
 				<Label Class="section">AI ENGINES</Label>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="150">Default engine</Label>
-					<ComboBox Name="set.ai.default" Width="260"/>
+					<ComboBox Name="set.ai.default" Width="220"/>
+					<Checkbox Style="Switch" Name="set.ai.bypass" Slot.VAlign="Center" Tooltip="Start sessions on every engine in bypass mode and auto-approve tool requests (questions and destructive commands like git reset --hard or push --force still ask)">Bypass permissions</Checkbox>
 					<Spacer Slot.Fill="1"/>
 					<Button Name="set.ai.setup" Style="Flat" Tooltip="Each engine's MCP servers, agents, skills, what Odin installs into it, the permission mode its sessions start in">Engines…</Button>
 					<Button Name="set.ai.refresh" Style="Flat" Tooltip="Look again: installed, where, its version, logged in">Check Again</Button>

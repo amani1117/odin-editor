@@ -228,7 +228,9 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	session_->set_resume_id(record.claude_id);
 	session_->set_extra_env(app_.bridge().claude_env(key_));
 	if (!record.model.empty()) session_->set_model(record.model);
-	if (!record.mode.empty()) session_->set_permission_mode(record.mode);
+	if (app_.config().ai_bypass_permissions && record.mode != "plan" && !app_.sessions().is_background(key_))
+		session_->set_permission_mode("bypassPermissions");
+	else if (!record.mode.empty()) session_->set_permission_mode(record.mode);
 	else if (record.claude_id.empty()) {
 		// a new session: the permission mode set for its engine (the Engines window), if any
 		const engine::EngineProfile* p = engine::Registry::get().engine(session_->engine_id()).profile_of();
@@ -321,13 +323,18 @@ bool AgentView::switch_engine(const std::string& engine_id, std::string handoff)
 	const engine::Engine& to = engine::Registry::get().engine(engine_id);
 	if (to.id() != engine_id || to.id() == session_->engine_id()) return false;
 	const std::string from = engine::Registry::get().engine(session_->engine_id()).name();
+	const std::string prev_mode = session_->permission_mode();
 	nudge_pending_ = false;
 	nudge_timer_.cancel();
 	// the same session, the same tab, the same conversation on screen: only the engine behind it changes
 	session_->switch_engine(to.id(), std::move(handoff));
 	skill_index_at_ = -1.0; // the new engine's skills
 	set_visible(find_widget(root_, "agent.terminal"), resumes_in_terminal(to.id(), session_->cwd()));
-	if (const engine::EngineProfile* p = to.profile_of(); p && !p->permission_mode.empty()) session_->set_permission_mode(p->permission_mode);
+	if (const engine::EngineProfile* p = to.profile_of();
+		(app_.config().ai_bypass_permissions && prev_mode != "plan" && !background_) || prev_mode == "bypassPermissions")
+		session_->set_permission_mode("bypassPermissions");
+	else if (p && !p->permission_mode.empty())
+		session_->set_permission_mode(p->permission_mode);
 	apply_persona(session_->agent());
 	if (SessionRecord* r = host_.record(key_)) {
 		r->engine = to.id() == "claude" ? std::string() : to.id();
@@ -376,6 +383,24 @@ void AgentView::follow_engine() {
 	const std::vector<Block>& blocks = session_->conversation().blocks();
 	const bool talked = std::any_of(blocks.begin(), blocks.end(), [](const Block& b) { return b.kind == Block::Kind::User; });
 	switch_engine(want, talked ? engine_handoff(want) : std::string());
+}
+
+void AgentView::apply_bypass(bool on) {
+	if (background_) return;
+	const std::string cur = session_->permission_mode();
+	if (on) {
+		if (cur != "plan" && cur != "bypassPermissions") {
+			session_->set_permission_mode("bypassPermissions");
+			sync_record();
+		}
+		app_.sessions().approvals().resolve_pending(*session_);
+	} else if (cur == "bypassPermissions") {
+		const engine::EngineProfile* p = engine::Registry::get().engine(session_->engine_id()).profile_of();
+		const std::string next = p && !p->permission_mode.empty() ? p->permission_mode
+																  : (session_->engine_id() == "claude" ? std::string("default") : std::string("manual"));
+		session_->set_permission_mode(next);
+		sync_record();
+	}
 }
 
 std::string AgentView::engine_handoff(const std::string& engine_id) const {

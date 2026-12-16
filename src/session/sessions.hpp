@@ -81,6 +81,8 @@ public:
 	// the engine in use changed (engine_switch::set_default): every open session goes on there in place
 	// (AgentView::follow_engine: same tab, the whole conversation carried); the status bar, the list
 	void engine_changed();
+	// Settings › AI's global bypass switch changed: updates open non-background sessions
+	void apply_bypass();
 	// "New Workspace" and the start screen (the editor opened without arguments): one sheet, a new
 	// session on the default engine in a folder above the past sessions of every engine
 	void show_start_screen();
@@ -317,6 +319,9 @@ public:
 	void set_reviewed(const std::string& key, const std::string& path, bool reviewed);
 	// a Claude session run by the background service (daemon/): an agent tab on it, resumed
 	void resume_claude_session(const std::string& claude_id, const std::string& cwd, const std::string& title);
+	// "AI: Resume Session by ID…": an id or an engine's resume line (asked when empty); found in every
+	// engine's history (its folder and engine), else resumed by that engine in the current folder
+	void resume_by_id(std::string text = {});
 	// any engine's session by its id (a background run's: the inbox's "Open session"); engine as a
 	// record writes it ("" Claude Code)
 	void resume_session(const std::string& id, const std::string& engine, const std::string& cwd, const std::string& title);

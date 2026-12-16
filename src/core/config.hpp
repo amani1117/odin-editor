@@ -52,6 +52,9 @@ struct Config {
 	// the ObsidianGlass the old default file wrote is read as "System"
 	int appearance_version = 0;
 	std::string ai_engine = "claude"; // [ai] engine: the engine new sessions run on (engine/engine.hpp)
+	// [ai] bypass_permissions: start sessions on every engine in bypass mode and auto-approve tool
+	// requests (questions and destructive commands like git reset --hard / push --force still ask)
+	bool ai_bypass_permissions = false;
 	// [ai] keep_awake: the computer does not go to sleep on its own while a session works (core/power)
 	bool ai_keep_awake = true;
 	// [remote] control_master: ssh shares one connection per host (ControlMaster=auto, its socket in

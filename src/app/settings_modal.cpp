@@ -146,6 +146,7 @@ bool SettingsModal::build() {
 	bind_spin("set.claude.stall", kStallMinutes, 0, 120, 1, 0);
 	bind_check("set.claude.resume", kAutoResume);
 	Rtext_input_set_committed_callback(find("set.claude.resumemsg"), &SettingsModal::on_resume_committed, this);
+	bind_check("set.ai.bypass", kAiBypass);
 	bind_button("set.ai.refresh", kAiRefresh);
 	bind_button("set.ai.setup", kAiSetup);
 	bind_button("set.ai.save", kAiSave);
@@ -346,6 +347,7 @@ void SettingsModal::fill() {
 	Rspin_box_set_value(find("set.claude.stall"), c.ai_stall_minutes);
 	Rcheckbox_set_checked(find("set.claude.resume"), c.ai_auto_resume);
 	Rtext_input_set_text(find("set.claude.resumemsg"), c.ai_resume_message.c_str());
+	Rcheckbox_set_checked(find("set.ai.bypass"), c.ai_bypass_permissions);
 	fill_ai();
 	// what is installed, looked at again each time Settings opens (in the background)
 	engine::Detector::get().refresh(engine::Registry::get().profiles(), [this, alive = std::weak_ptr<bool>(alive_)] {
@@ -802,6 +804,12 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		fill_ai();
 		break;
 	}
+	case kAiBypass:
+		c.ai_bypass_permissions = checked != 0;
+		write("ai", "bypass_permissions", toml_edit::boolean(c.ai_bypass_permissions));
+		app_.sessions().apply_bypass();
+		app_.status(c.ai_bypass_permissions ? "Bypass permissions enabled for all engines." : "Bypass permissions turned off.");
+		break;
 	case kAiEdit:
 		if (!filling_ && index >= 0) show_ai_engine(index);
 		break;

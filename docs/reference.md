@@ -123,6 +123,9 @@ review_model = "haiku"    # the model that reviews your setup once, on Claude Co
 
 [ai]
 engine = "claude"         # or "kiro", or an [ai.engines.<id>] agent: what new sessions run on
+bypass_permissions = false # Settings › AI "Bypass permissions": every engine's sessions start in
+                          # bypass and Odin allows their tool prompts itself (questions, plan mode
+                          # and destructive commands such as git reset --hard / push --force still ask)
 keep_awake = true
 stall_minutes = 10
 auto_resume = true        # a session stopped by a usage limit goes on by itself once it resets

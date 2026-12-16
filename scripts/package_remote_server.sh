@@ -74,7 +74,9 @@ set(CMAKE_CXX_COMPILER "$dir/zig-c++")
 set(CMAKE_AR "$dir/zig-ar")
 set(CMAKE_RANLIB "$dir/zig-ranlib")
 TC
-	cmake -S "$ROOT" -B "$dir" -DCMAKE_BUILD_TYPE=Release -DEDITOR_SERVER_ONLY=ON -DCMAKE_TOOLCHAIN_FILE="$tc" >/dev/null
+	# no Sentry in the cross-built servers: sentry-native's Linux transport needs libcurl for the
+	# target, which a zig cross build does not have (the DSN of CI's secret would turn it on)
+	env -u ODIN_SENTRY_DSN cmake -S "$ROOT" -B "$dir" -DCMAKE_BUILD_TYPE=Release -DEDITOR_SERVER_ONLY=ON -DCMAKE_TOOLCHAIN_FILE="$tc" >/dev/null
 	cmake --build "$dir" --target odin-server --parallel "$JOBS"
 	install_binary "$dir/odin-server" "$2"
 }

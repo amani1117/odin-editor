@@ -139,6 +139,21 @@ void test_rules() {
 	any.tool = "AskUserQuestion";
 	CHECK(!decide({ any }, question).has_value());
 
+	// global / session bypass: allows normal tools, keeps Deny rules, questions and dangerous Bash asking
+	ApprovalAsk bypass_ask;
+	bypass_ask.tool = "Bash";
+	bypass_ask.cwd = "/w/proj";
+	bypass_ask.input = bash("tail -n 20 /tmp/a.log");
+	CHECK(bypass_allows(bypass_ask));
+	CHECK(decide({}, bypass_ask, true) == ApprovalRule::Decision::Allow);
+	bypass_ask.input = bash("git commit -m x");
+	CHECK(decide(rules, bypass_ask, true) == ApprovalRule::Decision::Deny); // explicit deny still wins
+	bypass_ask.input = bash("git reset --hard HEAD~1");
+	CHECK(!bypass_allows(bypass_ask));
+	CHECK(!decide({}, bypass_ask, true).has_value()); // destructive commands still ask
+	CHECK(!bypass_allows(question));
+	CHECK(!decide({}, question, true).has_value());
+
 	CHECK(suggest_rule("Bash", bash("cd svc && go test ./... -run X"), {}) == "Bash(go test:*)");
 	CHECK(suggest_rule("Bash", bash("npm run build -- --prod"), {}) == "Bash(npm run build:*)");
 	CHECK(suggest_rule("Bash", bash("./mvnw -q verify"), {}) == "Bash(./mvnw:*)");

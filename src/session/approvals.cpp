@@ -2,11 +2,13 @@
 #include "assistant/assistant_model.hpp"
 
 #include "app/editor_app.hpp"
-#include "session/agent_session.hpp"
-#include "session/session_model.hpp"
+#include "core/config.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
 #include "engine/engine.hpp"
+#include "session/agent_session.hpp"
+#include "session/session_model.hpp"
+#include "session/sessions.hpp"
 #include "team/team.hpp"
 
 #include <chrono>
@@ -39,42 +41,54 @@ enum Where { kEditorProject = 0, kEditorEverywhere = 1, kClaudeProject = 2 };
 
 Approvals* g_open = nullptr; // the one whose editor is open (test_close)
 
+std::optional<AgentSession::AutoAnswer> decide_session_prompt(
+	EditorApp& app, const std::vector<ApprovalRule>& rules, const std::set<std::string>& drafts, const AgentSession& session, const Block& b) {
+	if (b.tool_name == "AskUserQuestion" || b.tool_name == "ExitPlanMode") return std::nullopt;
+	const bool is_assistant = assistant::is_assistant_key(session.key());
+	// the Odin Assistant (src/assistant): Odin's tools that only read or show something run without a card
+	if (is_assistant && assistant::auto_allowed(b.tool_name))
+		return AgentSession::AutoAnswer{ Block::Answer::Allowed,
+			assistant::asks_itself(b.tool_name) ? "Odin Assistant: it asks you with the diff below" : "Odin Assistant: reads / shows only" };
+	if (drafts.count(session.key()) && edits_files(b.tool_name))
+		return AgentSession::AutoAnswer{ Block::Answer::Denied, "the routine's draft mode (it proposes, the user applies)" };
+	ApprovalAsk ask;
+	ask.tool = b.tool_name;
+	ask.input = Json::parse(b.input_json).value_or(Json::object());
+	ask.cwd = session.cwd();
+	ask.teammate = session.agent();
+	const ApprovalRule* allow = nullptr;
+	for (const ApprovalRule& r : rules) {
+		if (!rule_matches(r, ask)) continue;
+		// a Deny anywhere in the list wins
+		if (r.decision == ApprovalRule::Decision::Deny) return AgentSession::AutoAnswer{ Block::Answer::Denied, "rule " + r.text() };
+		if (!allow) allow = &r;
+	}
+	if (allow) return AgentSession::AutoAnswer{ Block::Answer::Allowed, "rule " + allow->text() };
+	const bool bypass = session.permission_mode() == "bypassPermissions" ||
+		(app.config().ai_bypass_permissions && !is_assistant && !app.sessions().is_background(session.key()) &&
+			session.permission_mode() != "manual" && session.permission_mode() != "plan");
+	if (bypass && bypass_allows(ask)) return AgentSession::AutoAnswer{ Block::Answer::Allowed, "bypass permissions" };
+	return std::nullopt;
+}
+
 } // namespace
 
 Approvals::Approvals(EditorApp& app) : app_(app) {
 	load();
 	AgentSession::set_approver([this](const AgentSession& session, const Block& b) -> std::optional<AgentSession::AutoAnswer> {
-		if (b.tool_name == "AskUserQuestion" || b.tool_name == "ExitPlanMode") return std::nullopt;
-		// the Odin Assistant (src/assistant): Odin's tools that only read or show something run without a card
-		if (assistant::is_assistant_key(session.key()) && assistant::auto_allowed(b.tool_name))
-			return AgentSession::AutoAnswer{ Block::Answer::Allowed, assistant::asks_itself(b.tool_name) ? "Odin Assistant: it asks you with the diff below"
-																									  : "Odin Assistant: reads / shows only" };
-		if (drafts_.count(session.key()) && edits_files(b.tool_name))
-			return AgentSession::AutoAnswer{ Block::Answer::Denied, "the routine's draft mode (it proposes, the user applies)" };
-		if (rules_.empty()) return std::nullopt;
-		ApprovalAsk ask;
-		ask.tool = b.tool_name;
-		ask.input = Json::parse(b.input_json).value_or(Json::object());
-		ask.cwd = session.cwd();
-		ask.teammate = session.agent();
-		for (const ApprovalRule& r : rules_) {
-			if (!rule_matches(r, ask)) continue;
-			// a Deny anywhere in the list wins
-			bool denied = r.decision == ApprovalRule::Decision::Deny;
-			const ApprovalRule* by = &r;
-			if (!denied) {
-				for (const ApprovalRule& d : rules_) {
-					if (d.decision == ApprovalRule::Decision::Deny && rule_matches(d, ask)) {
-						denied = true;
-						by = &d;
-						break;
-					}
-				}
-			}
-			return AgentSession::AutoAnswer{ denied ? Block::Answer::Denied : Block::Answer::Allowed, "rule " + by->text() };
-		}
-		return std::nullopt;
+		return decide_session_prompt(app_, rules_, drafts_, session, b);
 	});
+}
+
+void Approvals::resolve_pending(AgentSession& session) {
+	for (size_t i = 0; i < session.conversation().size(); ++i) {
+		const Block& b = session.conversation().blocks()[i];
+		if (b.kind != Block::Kind::Approval || b.answer != Block::Answer::Pending || !b.request_kind.empty()) continue;
+		if (const auto auto_answer = decide_session_prompt(app_, rules_, drafts_, session, b)) {
+			session.conversation().block(i).result = auto_answer->why;
+			session.answer(i, auto_answer->answer);
+		}
+	}
 }
 
 Approvals::~Approvals() {

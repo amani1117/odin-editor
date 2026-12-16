@@ -61,8 +61,10 @@ std::vector<std::string> command_parts(std::string_view command);
 bool spec_matches(const std::string& tool, const std::string& spec, const Json& input, const fs::path& project_root);
 // the rule applies to this prompt (tool, spec, project, teammate); an Allow never applies to a dangerous command
 bool rule_matches(const ApprovalRule& rule, const ApprovalAsk& ask);
-// the first matching rule's decision (a Deny wins over an Allow); none: ask the user
-std::optional<ApprovalRule::Decision> decide(const std::vector<ApprovalRule>& rules, const ApprovalAsk& ask);
+// a prompt that bypass permissions may allow on its own (never questions, never dangerous commands)
+bool bypass_allows(const ApprovalAsk& ask);
+// the first matching rule's decision (a Deny wins over an Allow); none: allow when `bypass` permits, else ask
+std::optional<ApprovalRule::Decision> decide(const std::vector<ApprovalRule>& rules, const ApprovalAsk& ask, bool bypass = false);
 // a rule suggested for a prompt: "Bash(go test:*)" for "go test ./... -run X", "Edit(src/app/**)" for a file
 std::string suggest_rule(const std::string& tool, const Json& input, const fs::path& project_root);
 

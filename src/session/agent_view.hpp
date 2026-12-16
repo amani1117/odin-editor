@@ -141,6 +141,8 @@ public:
 	// conversation; a busy one (a turn at work, a transcript loading) once that is done.
 	void follow_engine();
 	std::string wanted_engine() const;
+	// updates this session's permission mode when Settings › AI's global bypass switch changes
+	void apply_bypass(bool on);
 	// the engine pill's menu: what it runs on, "Continue in <engine>…" for the others
 	void choose_engine();
 	// only the change groups of these folders (an external panel's selected item); empty: all

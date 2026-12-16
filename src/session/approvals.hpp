@@ -40,6 +40,8 @@ public:
 
 	// a session of a routine in draft mode: it may read and propose, never edit
 	void set_draft(const std::string& session_key, bool draft);
+	// re-checks pending prompts of `session` (called when bypass permissions turns on)
+	void resolve_pending(AgentSession& session);
 
 	// "Always allow…" on the prompt `block` of `session`: the rule editor; saved, the prompt is
 	// allowed once (the rule answers the next ones). `answer` answers the prompt.

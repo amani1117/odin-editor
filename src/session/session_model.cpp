@@ -1560,4 +1560,62 @@ std::string head_branch(const fs::path& dir) {
 	return head.starts_with(ref) ? head.substr(ref.size()) : std::string();
 }
 
+std::optional<ResumeRef> parse_resume_ref(std::string_view text, const std::vector<engine::EngineProfile>& profiles) {
+	// the words, quotes and a leading "$ " off; "--flag=value" split
+	std::vector<std::string> words;
+	std::string word;
+	auto flush = [&] {
+		if (!word.empty()) words.push_back(std::move(word));
+		word.clear();
+	};
+	for (char c : text) {
+		if (c == ' ' || c == '\t' || c == '\n' || c == '\r') flush();
+		else if (c == '"' || c == '\'' || c == '`') continue;
+		else if (c == '=' && word.starts_with("--")) flush();
+		else word += c;
+	}
+	flush();
+	if (!words.empty() && (words.front() == "$" || words.front() == ">")) words.erase(words.begin());
+	if (words.empty()) return std::nullopt;
+	// the program: its file name without .exe / .cmd ("C:\...\codex.cmd" -> codex)
+	auto program = [](std::string w) {
+		if (const size_t slash = w.find_last_of("/\\"); slash != std::string::npos) w = w.substr(slash + 1);
+		for (const char* ext : { ".exe", ".cmd", ".bat" })
+			if (w.size() > 4 && w.ends_with(ext)) w.resize(w.size() - 4);
+		return w;
+	};
+	ResumeRef ref;
+	size_t from = 0;
+	if (words.size() > 1) {
+		const std::string first = program(words.front());
+		for (const engine::EngineProfile& p : profiles) {
+			const bool named = (!p.resume_args.empty() && program(p.resume_args.front()) == first) || (!p.command.empty() && program(p.command) == first) ||
+				first == p.id;
+			if (!named) continue;
+			ref.engine = p.id;
+			from = 1;
+			// the id where the profile's {id} is, when the words follow its resume line
+			for (size_t i = 1; i < p.resume_args.size() && i < words.size(); ++i) {
+				if (p.resume_args[i] == "{id}") {
+					ref.id = words[i];
+					break;
+				}
+				if (p.resume_args[i] != words[i]) break;
+			}
+			break;
+		}
+	}
+	if (ref.id.empty()) {
+		// else the last word that is not a flag nor a subcommand ("resume", "chat")
+		for (size_t i = words.size(); i-- > from;) {
+			const std::string& w = words[i];
+			if (w.starts_with("-") || w == "resume" || w == "chat" || w == "acp") continue;
+			ref.id = w;
+			break;
+		}
+	}
+	if (ref.id.empty() || ref.id.size() < 4) return std::nullopt;
+	return ref;
+}
+
 } // namespace ed::session
