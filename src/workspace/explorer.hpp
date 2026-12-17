@@ -67,7 +67,9 @@ public:
 	// Sections other modules add (external panels): `content` under a header row with
 	// the title, a count and the chevron; placed above OUTLINE / SYMBOLS, collapsible and
 	// resizable like the others. `toggle_command`: what the header click runs.
-	void add_section(const std::string& id, const std::string& title, Rid content, const std::string& toggle_command);
+	// `header_extra`: a widget put at the end of its header row (a "+" button), none by default
+	void add_section(const std::string& id, const std::string& title, Rid content, const std::string& toggle_command,
+		Rid header_extra = R_INVALID_ID);
 	void remove_section(const std::string& id);
 	void set_section_count(const std::string& id, const std::string& count);
 	void set_section_collapsed(const std::string& id, bool collapsed);

@@ -46,6 +46,7 @@ class CiCenter;
 class Hub;
 class EnginesWindow;
 class EngineSwitcher;
+class UsageWindow;
 class Account;
 class AccountDrawer;
 class Assistant;
@@ -59,6 +60,7 @@ class Session;
 class ExternalPanels;
 class Toast;
 class RemoteUi;
+class WorkspacesPanel;
 namespace browser {
 class Browser;
 }
@@ -89,6 +91,8 @@ public:
 	DocumentManager& docs() { return *docs_; }
 	Workspace& workspace() { return *workspace_; }
 	Explorer& explorer() { return *explorer_; }
+	// WORKSPACES: this window's workspaces, the one shown (workspace/workspaces_panel)
+	WorkspacesPanel& workspaces() { return *workspaces_; }
 	Outline& outline() { return *outline_; }
 	FindWidget& find() { return *find_; }
 	GlobalSearch& global_search() { return *global_search_; }
@@ -105,6 +109,7 @@ public:
 	Hub& hub() { return *hub_; }
 	EnginesWindow& engines() { return *engines_; }
 	EngineSwitcher& engine_switcher() { return *engine_switcher_; }
+	UsageWindow& usage() { return *usage_; }
 	Assistant& assistant() { return *assistant_; }
 	Account& account() { return *account_; }
 	Inbox& inbox() { return *inbox_; }
@@ -177,6 +182,7 @@ private:
 	std::unique_ptr<DocumentManager> docs_;
 	std::unique_ptr<Workspace> workspace_;
 	std::unique_ptr<Explorer> explorer_;
+	std::unique_ptr<WorkspacesPanel> workspaces_;
 	std::unique_ptr<Outline> outline_;
 	std::unique_ptr<FindWidget> find_;
 	std::unique_ptr<GlobalSearch> global_search_;
@@ -193,6 +199,7 @@ private:
 	std::unique_ptr<Hub> hub_;
 	std::unique_ptr<EnginesWindow> engines_;
 	std::unique_ptr<EngineSwitcher> engine_switcher_;
+	std::unique_ptr<UsageWindow> usage_; // "AI: Token Usage…" (src/analytics)
 	std::unique_ptr<Account> account_;
 	std::unique_ptr<AccountDrawer> account_drawer_; // the toolbar's avatar and the Account drawer
 	std::unique_ptr<Assistant> assistant_; // the Odin Assistant: a chat about the app (src/assistant)

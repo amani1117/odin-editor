@@ -63,10 +63,19 @@ struct SessionRecord {
 	int64_t started = 0, updated = 0; // seconds since the epoch
 	bool history = false;   // found on disk, not started by this editor
 	std::set<std::string> reviewed;
+	// the engine session ids it had before (an engine switch, Continue fresh, Edit Context): their
+	// transcripts are its past, never rows of their own ("past" lines in sessions.tsv)
+	std::set<std::string> past_ids;
 	// the agent view: where Claude runs (a project of a monorepo), its model and permission mode
 	std::string cwd, model, mode;
 	std::string agent; // the teammate the session runs as ("maestro"); "" plain Claude
 	std::string engine; // the engine that runs it ("" Claude Code: sessions.tsv leaves "claude" out)
+	// the workspace's other folders it was started with (a workspace of several folders): it runs in
+	// cwd and works in these too (Claude Code --add-dir, ACP additionalDirectories); "dir" lines
+	std::vector<std::string> add_dirs;
+	// the window's workspace it belongs to (WORKSPACES, workspace/workspace_list): "ws" line; "" an
+	// older record (it belongs to the workspace whose folders hold it, else the active one)
+	std::string workspace;
 };
 
 // ---- session names ----
@@ -74,6 +83,12 @@ struct SessionRecord {
 // markup (tags, Markdown, links, URLs) and a polite opening ("please", "por favor") go; the
 // first sentence is kept, at most `max_words` words (an ellipsis when cut), its first letter
 // upper case (accents too: "é" -> "É"). "" when nothing is left.
+// the record that is (or was) the engine session `id`: its claude_id, a past id, or the "h-<id>" key
+// it was made with; nullptr when none
+SessionRecord* record_of_engine_id(std::vector<SessionRecord>& records, const std::string& id);
+// keeps the current engine session id as a past one and clears it (a new engine session follows)
+void retire_engine_id(SessionRecord& record);
+
 std::string derive_title(std::string_view prompt, size_t max_words = 8);
 // a title the user typed: one line, trimmed, control characters out, at most 200 characters
 std::string clean_title(std::string_view text);

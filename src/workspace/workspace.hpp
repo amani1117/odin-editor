@@ -41,6 +41,15 @@ public:
 	// are kept for later, the new one's reopen; every module follows)
 	void open_folder(const fs::path& path);
 	void open_workspace_file(const fs::path& file);
+	// WORKSPACES (workspace/workspaces_panel) switching the window to one of its workspaces: these
+	// folders (and .ced-workspace file) become the roots; the tabs saved under `tabs_key` come back
+	// (the ones of the workspace left are saved under its key first). `restore_layout`: the explorer's
+	// sections and visibility saved with the tabs too (startup); a switch keeps the window's as they are.
+	// False when it did not happen (unsaved work, and the user cancelled).
+	bool switch_to(const std::vector<fs::path>& folders, const fs::path& file, const std::string& tabs_key, bool restore_layout);
+	// what the tabs of the open workspace are saved under (config/workspaces/): its WORKSPACES id
+	// once it has one, else its key()
+	fs::path tabs_key() const { return tabs_key_.empty() ? key() : fs::path("odin-workspace:" + tabs_key_); }
 	// several roots in the same workspace
 	void add_folder(const fs::path& path);
 	// several at once (one rescan); the ones already in are skipped. Returns how many joined.
@@ -167,6 +176,10 @@ private:
 
 	WorkspaceRoots roots_;
 	fs::path file_;
+	std::string tabs_key_;          // the WORKSPACES id of the open workspace ("" none yet)
+	const std::string* switching_to_ = nullptr; // set by switch_to: the id the tabs go under
+	bool restore_layout_ = true;
+	bool switched_ = false; // switch_to's set_roots got through
 	std::string context_label_;
 	fs::path last_project_;
 	std::vector<fs::path> claude_roots_;

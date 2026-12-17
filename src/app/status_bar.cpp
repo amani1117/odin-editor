@@ -1,9 +1,12 @@
 #include "app/status_bar.hpp"
+#include "workspace/workspaces_panel.hpp"
 #include "engine/engine.hpp"
 #include "engine/engine_usage.hpp"
 
 #include "app/editor_app.hpp"
 #include "remote/remote_ui.hpp"
+#include "session/agent_view.hpp"
+#include "session/sessions.hpp"
 #include "core/profile.hpp"
 #include "core/files.hpp"
 #include "core/power.hpp"
@@ -69,12 +72,17 @@ void StatusBar::show_claude() {
 		text += (text.empty() ? "" : "  \xC2\xB7  ") + engine::usage_label(*usage);
 		tip += "\n" + engine::Registry::get().short_name(id) + ": " + engine::usage_detail(*usage);
 	}
-	tip += "\nClick to switch the engine new sessions run on (Mod+Alt+E)";
+	// the session in front: how full its context window is (its header's meter)
+	if (session::AgentView* v = started_ ? app_.sessions().focus_view() : nullptr; v && v->valid()) {
+		if (const std::string ctx = v->context_text(); !ctx.empty()) tip += "\nContext of the session in front: " + ctx;
+	}
+	tip += "\nClick to switch the engine new sessions run on (Mod+Alt+E); what every engine spent: AI: Token Usage\xE2\x80\xA6";
 	set_text(claude_, text);
 	Rwidget_set_tooltip(claude_, tip.c_str());
 	set_class(claude_, "t-red", percent >= 95);
 	set_class(claude_, "t-amber", percent >= 80 && percent < 95);
 	set_class(claude_, "t-violet", percent < 80);
+	started_ = true;
 }
 
 void StatusBar::refresh() {
@@ -84,7 +92,10 @@ void StatusBar::refresh() {
 	const fs::path& folder = app_.workspace().folder();
 
 	// header: folder › dirs › file
-	set_text(header_crumbs_, folder.empty() ? std::string(EditorApp::kName) : app_.workspace().display_name());
+	// the workspace's name (WORKSPACES: the one shown), then its folders
+	const std::string ws_name = app_.workspaces().name();
+	if (folder.empty()) set_text(header_crumbs_, ws_name.empty() ? std::string(EditorApp::kName) : ws_name);
+	else set_text(header_crumbs_, ws_name.empty() ? app_.workspace().display_name() : ws_name + "  \xE2\x80\xBA  " + app_.workspace().display_name());
 	{
 		// the branch as a pill beside the project (macOS toolbar)
 		const std::string b = app_.git().branch();
@@ -116,7 +127,9 @@ void StatusBar::refresh() {
 	// the window's target in its title: several windows, each on its own host
 	const remote::Target& target = app_.remote().target();
 	const std::string where = target.local() ? std::string() : " [" + target.label() + "]";
-	const std::string title = (doc ? doc->title() + where + " - " : (where.empty() ? std::string() : where.substr(1) + " - ")) + EditorApp::kName;
+	// and its workspace (WORKSPACES: the one shown)
+	const std::string named = ws_name.empty() ? std::string() : ws_name + " - ";
+	const std::string title = (doc ? doc->title() + where + " - " : (where.empty() ? std::string() : where.substr(1) + " - ")) + named + EditorApp::kName;
 	Rwindow_set_title(app_.window(), title.c_str());
 
 	// status bar

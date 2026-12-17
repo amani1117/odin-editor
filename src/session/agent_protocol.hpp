@@ -21,6 +21,7 @@
 #include "session/activity.hpp"
 #include "session/builds.hpp"
 #include "session/attachments.hpp"
+#include "session/tool_patterns.hpp"
 #include "core/json.hpp"
 
 #include <cstdint>
@@ -30,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace ed::session {
@@ -64,6 +66,8 @@ struct Block {
 	std::string label;     // what the step does, for its card ("Locate summary line builders", "Read main.cpp:10–40")
 	std::string tool_id;
 	std::string result;    // the head of the tool's output
+	size_t result_chars = 0; // the whole output's size (what it put into the context)
+	int64_t context_used = 0; // a Result: the context window when the turn ended (0 not known; session/context_edit)
 	std::vector<BlockImageRef> images; // a user message's images, shown above its text
 	State state = State::Running;
 	bool collapsed = true;
@@ -117,13 +121,68 @@ struct SessionInfo {
 	std::string session_id, model, permission_mode, cwd;
 };
 
+// What Odin itself put into a turn's prompt besides the user's words (AgentSession::send), in
+// characters: the engine switch's handoff, the editor's instructions (the system prompt: Claude Code
+// gets it at its start, an ACP agent before its first message), the bot's carried persona, the
+// skills carried with it, anything else. tokens(): an ESTIMATE, chars / 4.
+struct Injected {
+	int64_t handoff = 0, instructions = 0, persona = 0, skills = 0, other = 0;
+	int64_t total() const { return handoff + instructions + persona + skills + other; }
+	static int64_t tokens(int64_t chars) { return (chars + 3) / 4; }
+	Injected& operator+=(const Injected& o) {
+		handoff += o.handoff;
+		instructions += o.instructions;
+		persona += o.persona;
+		skills += o.skills;
+		other += o.other;
+		return *this;
+	}
+};
+
 struct TurnStats {
 	bool error = false;
 	int turns = 0;
 	double seconds = 0.0, cost_usd = 0.0;
+	// input_tokens: ALL the input of the turn (fresh + cache read + cache write), as before;
+	// fresh_input the part not read from / written to the cache
 	int64_t input_tokens = 0, output_tokens = 0;
+	int64_t fresh_input = 0, cache_read = 0, cache_write = 0;
+	// the context window when the turn ended: what it holds (the turn's LAST model call's input, not
+	// the sum of its calls) and its size (0 unknown: the engine did not say)
+	int64_t context_used = 0, context_size = 0;
+	// compactions so far in the session (compact_boundary), and the last one's size before it
+	int compactions = 0;
+	int64_t compact_pre_tokens = 0;
+	std::string model;       // the model that answered ("" not said)
+	Injected injected;       // what Odin added to the prompts of this turn (AgentSession)
+	ToolStats tools;         // how the turn used its tools (session/tool_patterns)
 	std::string stop_reason; // "end_turn", "max_tokens", "refusal", "cancelled" (ACP's stopReason; Claude's stop_reason)
 };
+
+// How full the session's context window is, kept up to date while a turn works (Claude Code: each
+// assistant message's usage; ACP: each usage_update) and at its end.
+struct ContextUsage {
+	int64_t used = 0;          // tokens in the window now (0 unknown / just compacted)
+	int64_t size = 0;          // the window (0 unknown: AgentSession fills an estimate)
+	int compactions = 0;       // compact_boundary lines seen
+	int64_t last_pre_tokens = 0; // the last compaction: the context it summarized
+	std::string last_trigger;  // "auto" / "manual"
+	bool compacted = false;    // a compaction is the last thing seen (used is not known again yet)
+	uint32_t revision = 0;     // bumped on every change
+};
+// One compaction (compact_boundary): for the usage log
+struct Compaction {
+	std::string trigger; // "auto" | "manual"
+	int64_t pre_tokens = 0;
+};
+// the input a model call's `usage` counts (input + cache read + cache creation; ACP-shaped keys too)
+int64_t usage_context_tokens(const Json& usage);
+// tokens in a few characters: "950", "1.2k", "128k", "1M", "1.5M"
+std::string short_tokens(int64_t tokens);
+// how full the window is, rounded (-1: its size is not known)
+int context_percent(int64_t used, int64_t size);
+// the context meter's text: "64% · 128k/200k"; the size unknown: "128k"; nothing known: ""
+std::string context_label(int64_t used, int64_t size);
 
 // The engine switch's handoff (session/handoff.hpp): the conversation so far, sent unseen before a
 // message to the engine that took the session over.
@@ -159,6 +218,17 @@ public:
 	// mode were the old engine's; the blocks stay
 	void forget_session() { info_ = {}; }
 	const TurnStats& last_turn() const { return last_turn_; }
+	// AgentSession: what Odin injected into this turn's prompts, on its stats
+	void note_injected(const Injected& injected) { last_turn_.injected = injected; }
+	// the context window now (session/agent_protocol: usage, compact_boundary, ACP's context_usage)
+	const ContextUsage& context() const { return context_; }
+	// compactions seen since the last call (live ones: AgentSession logs them)
+	std::vector<Compaction> take_compactions() { return std::exchange(compactions_, {}); }
+	// how the session uses its tools: its totals so far (each turn's: last_turn().tools)
+	const ToolStats& tool_totals() const { return tools_.session(); }
+	// a new context starts (the engine switch, a fresh restart): nothing in it yet, its size unknown;
+	// what was read before is no longer in it (the compactions counted stay)
+	void reset_context();
 	// a "result" arrived since the last call (the turn is over)
 	bool take_turn_finished();
 	void add_report(const std::string& tool_use_id, std::string text, bool failed);
@@ -224,6 +294,10 @@ private:
 	size_t image_bytes_ = 0; // the images' bytes kept (a transcript can hold many)
 	SessionInfo info_;
 	TurnStats last_turn_;
+	ContextUsage context_;
+	ToolPatterns tools_;
+	std::vector<Compaction> compactions_;
+	void note_context(int64_t used, int64_t size);
 	bool turn_finished_ = false, files_touched_ = false;
 	std::vector<std::pair<std::string, int>> edited_;
 	std::vector<std::string> touched_dirs_;
@@ -381,7 +455,8 @@ std::string describe_task(const TaskNote& note);
 // the argv that starts a headless session (through the login shell on Unix, so
 // `claude` is found on the PATH the user's profile sets); ODIN_CLAUDE_CMD overrides `claude`
 // agents_file: the team (claude --agents <file>); agent: the teammate the session runs as (--agent)
+// add_dirs: the workspace's other folders it may work in too (one --add-dir each)
 std::vector<std::string> agent_argv(std::string_view resume_id, std::string_view model, std::string_view permission_mode,
-	std::string_view agents_file = {}, std::string_view agent = {});
+	std::string_view agents_file = {}, std::string_view agent = {}, const std::vector<std::string>& add_dirs = {});
 
 } // namespace ed::session

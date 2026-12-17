@@ -1,4 +1,6 @@
 #include "session/sessions.hpp"
+#include "workspace/workspaces_panel.hpp"
+#include "assistant/assistant_model.hpp"
 #include "core/power.hpp"
 #include "core/brand.hpp"
 #include "engine/engine.hpp"
@@ -84,6 +86,13 @@ void Sessions::init() {
 	dir_ = files::config_dir() / "claude";
 	records_ = session::load_records(dir_ / "sessions.tsv");
 	approvals_ = std::make_unique<session::Approvals>(app_);
+	// the usage log's title and origin of a session (session/usage_log)
+	session::AgentSession::set_usage_describer([this](const session::AgentSession& s, std::string& title, std::string& origin) {
+		if (const SessionRecord* r = record(s.key()); r && !r->title.empty()) title = r->title;
+		if (assistant::is_assistant_key(s.key())) origin = "assistant";
+		else if (const auto it = origins_.find(s.key()); it != origins_.end()) origin = it->second;
+		else origin = is_background(s.key()) ? "background" : "chat";
+	});
 	build_panel();
 
 	auto& c = app_.commands();
@@ -91,10 +100,12 @@ void Sessions::init() {
 	// in the folder of the current file (several roots: its root), else the first one
 	// where it runs is asked (recent repositories / worktrees); the session becomes the context
 	// one way in for every engine: a new session runs on the default one ([ai] engine), never chosen per command
-	c.add("claude.new", "AI: New Session...", "", [this] { choose_new_session(); });
+	// in the active workspace's folders when it has them (no question asked); a window without a folder asks where
+	c.add("claude.new", "AI: New Session (in this workspace)", "", [this] { choose_new_session(); });
 	// the primary way in: a workspace is an AI session, a new one on the default engine in a folder
 	// or one of any engine's to resume (one sheet: session/resume_picker, Workspace mode)
-	c.add("workspace.new", "New Workspace\xE2\x80\xA6 (new or past AI session)", "", [this] { show_start_screen(); });
+	// WORKSPACES: another workspace in this window (its folder, a first AI session), switched to
+	c.add("workspace.new", "New Workspace\xE2\x80\xA6 (its folder and a first AI session, in this window)", "", [this] { show_start_screen(); });
 	session::BuildLog::set_patterns(app_.config().build_patterns);
 	builds_ = std::make_unique<session::BuildCenter>(app_, [this] {
 		std::vector<session::BuildCenter::Source> out;
@@ -189,6 +200,11 @@ void Sessions::init() {
 		picker_->open(session::ResumePicker::Mode::Switch);
 	});
 	// a session by its id, or the resume line an engine printed (claude --resume <id>, codex resume <id>)
+	// what the model of the session in front carries, curated (session/context_editor): every engine
+	c.add("claude.edit_context", "AI: Edit Context of This Session\xE2\x80\xA6 (choose what the model keeps, pin facts)", "", [this] {
+		if (session::AgentView* v = focus_view()) v->edit_context();
+		else app_.status("No AI session in front: open one, then edit its context.");
+	});
 	c.add("claude.resume_id", "AI: Resume Session by ID\xE2\x80\xA6 (claude --resume, codex resume, any engine)", "", [this] { resume_by_id(); });
 	c.add("claude.switch", "AI: Switch Session\xE2\x80\xA6", "", [this] {
 		ensure_picker();
@@ -231,6 +247,7 @@ void Sessions::init() {
 
 void Sessions::shutdown() {
 	*alive_ = false;
+	session::AgentSession::set_usage_describer({});
 	builds_.reset();
 	poll_timer_.cancel();
 	save_timer_.cancel();
@@ -282,8 +299,9 @@ void Sessions::workspace_changed(bool switched) {
 	if (switched) {
 		for (const auto& v : views_) {
 			const SessionRecord* r = record(v->key());
-			// the context's own session stays, wherever it runs (a folder above its repositories)
-			if (r && r->key != context_key_ && !in_workspace(r->repo, r->cwd)) v->detach();
+			// the sessions of the workspace left go on running, their tabs out of the panes (WORKSPACES shows
+			// their activity; switching back shows them again)
+			if (r && r->key != context_key_ && !belongs(*r)) v->detach();
 		}
 		selected_key_.clear();
 	}
@@ -367,6 +385,22 @@ std::string Sessions::new_session(const fs::path& cwd, const std::string& agent,
 		// the model its profile starts with ([ai.engines.<id>] model)
 		if (const engine::EngineProfile* p = eng.profile_of(); p && !p->model.empty()) fresh.model = p->model;
 	}
+	// a workspace of several folders: it runs in `cwd` (one of them) and works in the others too
+	{
+		const Workspace& ws = app_.workspace();
+		const int own = ws.roots().root_of(cwd);
+		if (own >= 0 && ws.roots().multi() && !ws.remote()) {
+			for (size_t i = 0; i < ws.roots().size(); ++i) {
+				if (static_cast<int>(i) != own) fresh.add_dirs.push_back(files::generic(ws.roots().list()[i].path));
+			}
+		}
+	}
+	// its workspace: the one whose folders hold it (the active one, usually), shown first
+	if (app_.workspaces().ready()) {
+		fresh.workspace = app_.workspaces().workspace_for_folder(cwd, false);
+		if (!fresh.workspace.empty() && fresh.workspace != app_.workspaces().active_id() && !app_.workspaces().activate(fresh.workspace))
+			return {};
+	}
 	records_.insert(records_.begin(), std::move(fresh));
 	SessionRecord& r = records_.front();
 	const std::string key = r.key;
@@ -387,8 +421,7 @@ std::string Sessions::new_session(const fs::path& cwd, const std::string& agent,
 	open_view(*record(key), true);
 	save();
 	refresh_list();
-	// the new session is the context (its tab stays: its folder is one of the places)
-	switch_to_session(key);
+	app_.workspaces().sessions_changed();
 	return key;
 }
 
@@ -419,6 +452,14 @@ size_t Sessions::open_session_count() const {
 
 session::AgentView* Sessions::open_view(SessionRecord& r, bool start, bool shown) {
 	selected_key_ = r.key;
+	// a session opened belongs to a workspace from now on (it stays there when the window switches)
+	if (r.workspace.empty() && app_.workspaces().ready()) {
+		r.workspace = app_.workspaces().workspace_of(r);
+		save_timer_.start(0.4, false, [this] {
+			save();
+			refresh_list();
+		});
+	}
 	if (session::AgentView* v = view_of(r.key); v && v->valid()) {
 		if (!shown) return v;
 		v->set_background(false);
@@ -518,6 +559,7 @@ void Sessions::close_view(const std::string& key) {
 	std::erase_if(views_, [&](const std::unique_ptr<session::AgentView>& v) { return v->key() == key; });
 	if (SessionRecord* r = record(key)) r->status = Status::Stopped;
 	update_status_bar();
+	if (app_.workspaces().ready()) app_.workspaces().sessions_changed();
 }
 
 // Mod+Alt+J: the context's session, else this workspace's (the last one opened), or a new one.
@@ -529,7 +571,7 @@ void Sessions::toggle() {
 	}
 	for (auto it = views_.rbegin(); it != views_.rend(); ++it) {
 		const SessionRecord* r = record((*it)->key());
-		if ((*it)->valid() && r && in_workspace(r->repo, r->cwd)) {
+		if ((*it)->valid() && r && belongs(*r)) {
 			(*it)->show();
 			(*it)->focus_composer();
 			return;
@@ -663,9 +705,8 @@ void Sessions::resume_past(const session::PastSession& session, bool terminal) {
 	}
 	// the record this editor keeps of it, or a new one
 	SessionRecord* r = nullptr;
-	for (auto& rec : records_) {
-		if (rec.claude_id == session.id) r = &rec;
-	}
+	// (a record that started with this id and went on elsewhere keeps it as a past id: that one)
+	r = session::record_of_engine_id(records_, session.id);
 	if (!r) {
 		SessionRecord fresh;
 		fresh.key = "h-" + session.id;
@@ -688,6 +729,21 @@ void Sessions::resume_past(const session::PastSession& session, bool terminal) {
 	if (!session.transcript.empty()) r->transcript = session.transcript;
 	r->updated = std::max(r->updated, session.updated);
 	if (!r->started) r->started = session.updated;
+	// its workspace: the one holding its folder, else a new one for it (the active one takes it when it
+	// has no folder yet)
+	if (app_.workspaces().ready()) {
+		bool by_active = false;
+		const std::string ws = app_.workspaces().workspace_of(*r, &by_active);
+		const bool named = !r->workspace.empty() && ws == r->workspace;
+		if (!named) {
+			const std::string key_now = r->key;
+			const std::string folder = session.cwd;
+			const std::string chosen = by_active ? app_.workspaces().workspace_for_folder(fs::path(folder), true) : ws;
+			r = record(key_now);
+			if (!r) return;
+			r->workspace = chosen;
+		}
+	}
 	save();
 	const std::string key = r->key;
 	// a terminal runs the engine's own CLI (Engine::resume_command): an engine without one opens it as a tab
@@ -858,6 +914,9 @@ void Sessions::apply_history(const std::vector<HistoryEntry>& found) {
 	bool changed = false;
 	for (const HistoryEntry& f : found) {
 		auto it = std::find_if(records_.begin(), records_.end(), [&](const SessionRecord& r) { return r.claude_id == f.id; });
+		// a session that went on elsewhere (another engine, Continue fresh, Edit Context): its record keeps
+		// the key made from this first id ("h-<id>") with a new id; the old transcript is its past, not a new row
+		if (it == records_.end() && session::record_of_engine_id(records_, f.id)) continue;
 		if (it != records_.end()) {
 			const int64_t updated = std::max(it->updated, f.mtime);
 			if ((it->prompt.empty() && !f.title.empty()) || (!f.claude_title.empty() && it->claude_seen != f.claude_title) ||
@@ -1063,7 +1122,7 @@ void Sessions::update_status_bar() {
 		++open;
 		working += is_working ? 1 : 0;
 		waiting += is_waiting ? 1 : 0;
-		if (r && in_workspace(r->repo, r->cwd)) {
+		if (r && belongs(*r)) {
 			++here_open;
 			here_working += is_working ? 1 : 0;
 			here_waiting += is_waiting ? 1 : 0;
@@ -1122,7 +1181,7 @@ void Sessions::refresh_list() {
 	row_of_.clear();
 	std::vector<SessionRecord*> shown;
 	for (auto& r : records_) {
-		if (in_workspace(r.repo, r.cwd)) shown.push_back(&r);
+		if (belongs(r, true) || (view_of(r.key) && view_of(r.key)->in_panes())) shown.push_back(&r);
 	}
 	auto running = [this](const SessionRecord* r) {
 		const session::AgentView* v = view_of(r->key);
@@ -1210,7 +1269,7 @@ void Sessions::send_paths(std::vector<fs::path> paths) {
 	std::vector<std::string> keys;
 	for (const auto& v : views_) {
 		const SessionRecord* r = record(v->key());
-		if (v->valid() && r && in_workspace(r->repo, r->cwd)) keys.push_back(v->key());
+		if (v->valid() && r && belongs(*r)) keys.push_back(v->key());
 	}
 	if (keys.empty()) {
 		// none open: a new session where the first path is, with the mention ready
@@ -1265,7 +1324,7 @@ session::AgentView* Sessions::draft_target() {
 	if (!v) {
 		for (const auto& view : views_) {
 			const SessionRecord* r = record(view->key());
-			if (view->valid() && r && in_workspace(r->repo, r->cwd)) {
+			if (view->valid() && r && belongs(*r)) {
 				v = view.get();
 				break;
 			}
@@ -1330,7 +1389,7 @@ void Sessions::update_working() {
 			continue;
 		}
 		// a folder's workspace: its sessions, and any session open in a tab (resumed from another project)
-		if (in_workspace(r->repo, r->cwd) || v->in_panes()) order.emplace_back(r->updated, v.get());
+		if (belongs(*r) || v->in_panes()) order.emplace_back(r->updated, v.get());
 	}
 	std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
 	for (const auto& [updated, v] : order) {
@@ -1550,7 +1609,7 @@ std::vector<Sessions::SessionRow> Sessions::explorer_sessions(size_t max) const 
 		const bool live = std::any_of(live_.begin(), live_.end(), [&](const Live& l) { return l.key == r.key && !l.exited; });
 		// a session as the context: the others running in the background are listed too (to switch to)
 		const bool open = (v && v->valid() && (v->in_panes() || !context_key_.empty())) || live;
-		if (open || in_workspace(r.repo, r.cwd)) shown.emplace_back(&r, open);
+		if (open || belongs(r, true)) shown.emplace_back(&r, open);
 	}
 	std::stable_sort(shown.begin(), shown.end(), [this](const auto& a, const auto& b) {
 		const bool ca = a.first->key == context_key_, cb = b.first->key == context_key_;
@@ -1611,7 +1670,14 @@ void Sessions::ensure_picker() {
 	};
 	host.resume = [this](const session::PastSession& session, bool terminal) { resume_past(session, terminal); };
 	host.folders = [this] { return new_session_candidates(); };
-	host.start_new = [this](const fs::path& folder, const std::string& engine) { new_session(folder, "maestro", engine); };
+	// New Workspace: a workspace with that folder in this window (WORKSPACES), switched to, its first
+	// session there; the active one takes the folder when it has none yet
+	host.start_new = [this](const fs::path& folder, const std::string& engine) {
+		if (picker_ && picker_->mode() == session::ResumePicker::Mode::Workspace && app_.workspaces().ready())
+			app_.workspaces().new_workspace(folder, engine, true);
+		else new_session(folder, "maestro", engine);
+	};
+	// a workspace without a session: Open Folder (a new workspace with it, see WorkspacesPanel::route_open)
 	host.open_folder = [this] { app_.workspace().choose_folder(); };
 	host.back_to_project = [this] { app_.commands().run("context.back_to_project"); };
 	host.engine_settings = [this] { app_.commands().run("settings.ai"); };
@@ -1623,7 +1689,8 @@ void Sessions::ensure_picker() {
 void Sessions::show_start_screen() {
 	ensure_picker();
 	picker_->open(session::ResumePicker::Mode::Workspace);
-	app_.status("Start a session in a folder, or resume one \xC2\xB7 Esc: an empty editor (Mod+Shift+R sessions, Mod+Shift+K open folder)");
+	if (app_.workspace().has_folder()) app_.status("New workspace: choose its folder; it opens in this window (WORKSPACES) with a first AI session there, or resume a past session");
+	else app_.status("Start a session in a folder, or resume one \xC2\xB7 Esc: an empty editor (Mod+Shift+R sessions, Mod+Shift+K open folder)");
 }
 
 std::vector<fs::path> Sessions::new_session_candidates() {
@@ -1659,68 +1726,110 @@ std::vector<fs::path> Sessions::new_session_candidates() {
 }
 
 void Sessions::choose_new_session() {
+	// a workspace has its folders: the session starts there at once (its primary folder, the others
+	// beside it); only a window without a folder asks where, and that folder becomes its workspace
+	if (app_.workspace().has_folder()) {
+		new_session(app_.workspace().folder());
+		return;
+	}
 	if (!folder_picker_) folder_picker_ = std::make_unique<session::FolderPicker>(app_);
 	folder_picker_->open(new_session_candidates(), [this](fs::path folder, std::string engine) { new_session(folder, "maestro", engine); });
+}
+
+bool Sessions::belongs(const SessionRecord& r, bool listing) const {
+	if (!app_.workspaces().ready()) return in_workspace(r.repo, r.cwd);
+	bool by_active = false;
+	if (app_.workspaces().workspace_of(r, &by_active) != app_.workspaces().active_id()) return false;
+	// no workspace's folder holds it (an older record of another project): in the lists only when
+	// open (the callers check), or when the workspace has no folder to go by
+	if (listing && by_active && r.workspace.empty()) return !app_.workspace().has_folder();
+	return true;
+}
+
+std::vector<std::string> Sessions::shown_sessions(std::string& front) const {
+	std::vector<std::string> out;
+	front.clear();
+	const DocumentManager& docs = app_.docs();
+	const auto& pane = docs.pane(docs.active_pane());
+	const int active = Rtab_view_get_active(pane.tabs);
+	const Rid front_tab = active >= 0 ? Rtab_view_get_tab(pane.tabs, active) : R_INVALID_ID;
+	for (const auto& v : views_) {
+		if (!v || !v->valid() || !v->in_panes()) continue;
+		const SessionRecord* r = nullptr;
+		for (const auto& rec : records_)
+			if (rec.key == v->key()) r = &rec;
+		if (!r || !belongs(*r)) continue;
+		out.push_back(v->key());
+		if (front_tab != R_INVALID_ID && v->root() == front_tab) front = v->key();
+	}
+	return out;
+}
+
+void Sessions::show_sessions(const std::vector<std::string>& keys, const std::string& front) {
+	const std::string keep = selected_key_;
+	for (const std::string& key : keys) {
+		if (key == front) continue;
+		SessionRecord* r = record(key);
+		if (!r || !belongs(*r)) continue;
+		open_view(*r, false);
+	}
+	if (SessionRecord* r = front.empty() ? nullptr : record(front); r && belongs(*r)) open_view(*r, false);
+	else selected_key_ = keep;
+	refresh_list();
+	app_.explorer().refresh_session_rows();
+}
+
+wslist::Activity Sessions::activity_of(const std::string& workspace) const {
+	wslist::Activity a;
+	if (!app_.workspaces().ready()) return a;
+	for (const auto& v : views_) {
+		if (!v || !v->valid()) continue;
+		const SessionRecord* r = nullptr;
+		for (const auto& rec : records_)
+			if (rec.key == v->key()) r = &rec;
+		if (!r || app_.workspaces().workspace_of(*r) != workspace) continue;
+		++a.sessions;
+		const auto st = v->session().state();
+		if (st == session::AgentSession::State::Waiting || v->session().pending_approvals() > 0 || r->status == Status::Waiting) ++a.waiting;
+		else if (v->busy() || st == session::AgentSession::State::Working || r->status == Status::Working) ++a.working;
+	}
+	return a;
+}
+
+void Sessions::close_sessions_of(const std::string& workspace) {
+	std::vector<std::string> keys;
+	for (const auto& v : views_) {
+		const SessionRecord* r = v ? record(v->key()) : nullptr;
+		if (r && app_.workspaces().workspace_of(*r) == workspace) keys.push_back(v->key());
+	}
+	for (const std::string& key : keys) {
+		if (session::AgentView* v = view_of(key)) {
+			v->session().stop();
+			v->detach();
+		}
+		close_view(key);
+	}
+	refresh_list();
+	app_.explorer().refresh_session_rows();
 }
 
 void Sessions::switch_to_session(const std::string& key, bool start) {
 	SessionRecord* r = record(key);
 	if (!r) return;
 	selected_key_ = key;
-	const fs::path cwd = r->cwd.empty() ? fs::path(r->repo) : fs::path(r->cwd);
-	// what it touched: its open tab's change groups, and the places saved last time
-	std::vector<fs::path> touched;
-	if (session::AgentView* v = view_of(key)) {
-		for (const auto& g : v->groups()) {
-			if (!g.root.empty()) touched.push_back(g.root);
+	// its workspace shown first (WORKSPACES): its folders, its tabs, its other sessions
+	if (app_.workspaces().ready()) {
+		const std::string ws = app_.workspaces().workspace_of(*r);
+		if (!ws.empty() && ws != app_.workspaces().active_id() && !app_.workspaces().activate(ws)) return;
+		r = record(key); // (the switch read the history: the records may have moved)
+		if (!r) return;
+		if (r->workspace != ws) {
+			r->workspace = ws;
+			save();
 		}
 	}
-	const fs::path file = session::session_workspace_file(key);
-	// the saved places the user added; those the editor added come back when the session works there
-	// (its changes, read again, add them); an older session's list is rebuilt that way once
-	const std::optional<std::vector<fs::path>> auto_added = session::load_auto(key);
-	if (const auto saved = WorkspaceFile::load(file)) {
-		const std::vector<fs::path> kept = session::kept_saved_places(saved->folders, auto_added);
-		touched.insert(touched.end(), kept.begin(), kept.end());
-	}
-	if (!auto_added) session::save_auto(key, {});
-	const std::vector<fs::path> removed = session::load_removed(key);
-	const int generation = ++switch_generation_;
-	const fs::path home = files::home();
-	// the place lookups run git: off the UI thread
-	run_async([this, alive = std::weak_ptr<bool>(alive_), key, start, cwd, touched, removed, file, home, generation] {
-		auto places = std::make_shared<std::vector<fs::path>>(session::session_places(cwd, touched, removed, home));
-		post_ui([this, alive, key, start, file, places, generation] {
-			const auto a = alive.lock();
-			if (!a || !*a || generation != switch_generation_) return;
-			SessionRecord* rec = record(key);
-			if (!rec) return;
-			if (places->empty()) {
-				// nothing to show as its folders (its folder is gone): just the conversation
-				app_.status("AI: this session has no folder left to open; showing its conversation only.");
-				open_view(*rec, start);
-				return;
-			}
-			// the session's workspace file: written when its places changed
-			WorkspaceFile ws;
-			ws.folders = *places;
-			ws.names.assign(places->size(), std::string());
-			const auto old = WorkspaceFile::load(file);
-			const bool same = old && old->folders.size() == ws.folders.size() &&
-				std::equal(old->folders.begin(), old->folders.end(), ws.folders.begin(),
-					[](const fs::path& x, const fs::path& y) { return files::same_path(x, y); });
-			if (!same) {
-				std::error_code error;
-				fs::create_directories(file.parent_path(), error);
-				ws.save(file);
-			}
-			context_key_ = key;
-			app_.workspace().open_workspace_file(file);
-			// the header: the session, not its folders
-			app_.workspace().set_context_label("\xE2\x9C\xA6 " + session::middle_ellipsis(session::shown_title(*rec), 48));
-			open_view(*rec, start);
-		});
-	});
+	open_view(*r, start);
+	app_.workspaces().sessions_changed();
 }
 
 // The context's session touched a place that is not one of its folders yet: it joins (unless
@@ -2460,6 +2569,7 @@ std::string Sessions::start_background(const fs::path& cwd, const std::string& p
 	records_.insert(records_.begin(), std::move(fresh));
 	const std::string key = records_.front().key;
 	quiet_.insert(key);
+	origins_[key] = how.origin.empty() ? std::string("background") : how.origin;
 	if (how.draft && approvals_) approvals_->set_draft(key, true);
 	// its view, not shown: its tab opens from AI SESSIONS or the inbox
 	{
@@ -2513,10 +2623,7 @@ const SessionRecord* Sessions::find_record(const std::string& id) const {
 	for (const auto& r : records_) {
 		if (r.key == id) return &r;
 	}
-	for (const auto& r : records_) {
-		if (r.claude_id == id) return &r;
-	}
-	return nullptr;
+	return session::record_of_engine_id(const_cast<std::vector<SessionRecord>&>(records_), id);
 }
 
 void Sessions::set_reviewed(const std::string& key, const std::string& path, bool reviewed) {

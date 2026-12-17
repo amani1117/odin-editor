@@ -190,6 +190,9 @@ void Conversation::clear() {
 	blocks_.clear();
 	info_ = {};
 	last_turn_ = {};
+	context_ = {};
+	tools_ = ToolPatterns();
+	compactions_.clear();
 	turn_finished_ = files_touched_ = false;
 	edited_.clear();
 	touched_dirs_.clear();
@@ -383,7 +386,34 @@ bool Conversation::apply(const Json& line) {
 			info_.model = line["model"].as_string();
 			info_.permission_mode = line["permissionMode"].as_string();
 			info_.cwd = line["cwd"].as_string();
+			tools_.set_cwd(info_.cwd);
 			hub::note_mcp_init(line); // the MCP servers' status, for the Connectors view
+		}
+		// the context was compacted (Claude Code's /compact or its automatic one): a notice, counted.
+		// stream-json: compact_metadata {trigger, pre_tokens}; a transcript: compactMetadata {trigger, preTokens}
+		if (line["subtype"].as_string() == "compact_boundary") {
+			const Json& meta = line["compact_metadata"].is_object() ? line["compact_metadata"] : line["compactMetadata"];
+			Compaction c;
+			c.trigger = meta["trigger"].as_string().empty() ? std::string("auto") : meta["trigger"].as_string();
+			c.pre_tokens = static_cast<int64_t>(meta["pre_tokens"].as_number(meta["preTokens"].as_number()));
+			++context_.compactions;
+			context_.last_pre_tokens = c.pre_tokens;
+			context_.last_trigger = c.trigger;
+			context_.compacted = true;
+			tools_.observe(blocks_); // what was read before it, then forgotten by the context
+			tools_.compaction();
+			context_.used = 0; // not known again until the next model call
+			++context_.revision;
+			Block& b = push(Block::Kind::Notice);
+			b.text = c.pre_tokens > 0 ? std::format("Context compacted ({}) \xC2\xB7 {} \xE2\x86\x92 summary", c.trigger, short_tokens(c.pre_tokens))
+									  : std::format("Context compacted ({})", c.trigger);
+			compactions_.push_back(std::move(c));
+			return true;
+		}
+		// an engine's report of the context window (ACP's usage_update: {used, size}), mid-turn
+		if (line["subtype"].as_string() == "context_usage") {
+			note_context(static_cast<int64_t>(line["used"].as_number()), static_cast<int64_t>(line["size"].as_number()));
+			return active;
 		}
 		// a background agent ended: what it reported (its summary is its final text) in the chat
 		if (line["subtype"].as_string() == "task_notification" && !line["tool_use_id"].as_string().empty()) {
@@ -525,8 +555,58 @@ void Conversation::apply_stream_event(const Json& event) {
 	}
 }
 
+std::string short_tokens(int64_t n) {
+	if (n < 0) n = 0;
+	if (n >= 1'000'000) {
+		const double m = static_cast<double>(n) / 1e6;
+		return m == static_cast<double>(static_cast<int64_t>(m)) ? std::format("{}M", static_cast<int64_t>(m)) : std::format("{:.1f}M", m);
+	}
+	if (n >= 10'000) return std::format("{}k", (n + 500) / 1000);
+	if (n >= 1000) return std::format("{:.1f}k", static_cast<double>(n) / 1e3);
+	return std::to_string(n);
+}
+
+int context_percent(int64_t used, int64_t size) {
+	if (size <= 0 || used < 0) return -1;
+	const int64_t p = (used * 100 + size / 2) / size;
+	return static_cast<int>(p > 999 ? 999 : p);
+}
+
+std::string context_label(int64_t used, int64_t size) {
+	const int p = context_percent(used, size);
+	if (p < 0) return used > 0 ? short_tokens(used) : std::string();
+	return std::format("{}% \xC2\xB7 {}/{}", p, short_tokens(used), short_tokens(size));
+}
+
+int64_t usage_context_tokens(const Json& usage) {
+	if (!usage.is_object()) return 0;
+	return static_cast<int64_t>(usage["input_tokens"].as_number() + usage["cache_read_input_tokens"].as_number() +
+		usage["cache_creation_input_tokens"].as_number());
+}
+
+void Conversation::reset_context() {
+	context_.used = 0;
+	context_.size = 0;
+	context_.compacted = false;
+	++context_.revision;
+	tools_.observe(blocks_);
+	tools_.compaction();
+}
+
+void Conversation::note_context(int64_t used, int64_t size) {
+	if (used <= 0 && size <= 0) return;
+	if (used > 0) {
+		context_.used = used;
+		context_.compacted = false;
+	}
+	if (size > 0) context_.size = size;
+	++context_.revision;
+}
+
 void Conversation::apply_assistant(const Json& message) {
 	const std::string& id = message["id"].as_string();
+	// the main agent's model call: its input is what the context window holds now
+	if (const int64_t used = usage_context_tokens(message["usage"]); used > 0) note_context(used, 0);
 	// Claude answers: a /name typed before is over (its body, if any, came already)
 	slash_name_.clear();
 	slash_args_.clear();
@@ -634,7 +714,11 @@ void Conversation::apply_user(const Json& line) {
 			Block& b = blocks_[static_cast<size_t>(at)];
 			const bool failed = item["is_error"].as_bool();
 			b.state = failed ? Block::State::Failed : Block::State::Done;
-			b.result = preview(without_error_tags(text_of(item["content"])));
+			{
+				const std::string full = text_of(item["content"]);
+				b.result_chars = full.size(); // what it put into the context (session/tool_patterns)
+				b.result = preview(without_error_tags(full));
+			}
 			if (failed && b.kind != Block::Kind::Skill) b.collapsed = false; // errors are worth seeing
 			++b.revision;
 			// a skill loaded: its body is the next user message (a forked one ran in a subagent: none)
@@ -673,10 +757,41 @@ void Conversation::apply_result(const Json& line) {
 	s.seconds = line["duration_ms"].as_number() / 1000.0;
 	s.cost_usd = line["total_cost_usd"].as_number();
 	const Json& usage = line["usage"];
-	s.input_tokens = static_cast<int64_t>(usage["input_tokens"].as_number() + usage["cache_read_input_tokens"].as_number() +
-		usage["cache_creation_input_tokens"].as_number());
+	s.fresh_input = static_cast<int64_t>(usage["input_tokens"].as_number());
+	s.cache_read = static_cast<int64_t>(usage["cache_read_input_tokens"].as_number());
+	s.cache_write = static_cast<int64_t>(usage["cache_creation_input_tokens"].as_number());
+	s.input_tokens = s.fresh_input + s.cache_read + s.cache_write;
 	s.output_tokens = static_cast<int64_t>(usage["output_tokens"].as_number());
 	s.stop_reason = line["stop_reason"].as_string();
+	// the context window: Claude Code's modelUsage.<model>.contextWindow (the session's model, else
+	// the one that did the most); an ACP agent's report (the client's odin_context: {used, size})
+	s.model = info_.model;
+	{
+		const Json& per_model = line["modelUsage"];
+		int64_t window = 0;
+		double most = -1.0;
+		std::string busiest;
+		for (const auto& [name, m] : per_model.members()) {
+			if (!info_.model.empty() && name == info_.model) {
+				window = static_cast<int64_t>(m["contextWindow"].as_number());
+				busiest = name;
+				break;
+			}
+			const double did = m["inputTokens"].as_number() + m["cacheReadInputTokens"].as_number() + m["outputTokens"].as_number();
+			if (did > most) {
+				most = did;
+				busiest = name;
+				window = static_cast<int64_t>(m["contextWindow"].as_number());
+			}
+		}
+		if (s.model.empty()) s.model = busiest;
+		const Json& reported = line["odin_context"];
+		note_context(static_cast<int64_t>(reported["used"].as_number()), window > 0 ? window : static_cast<int64_t>(reported["size"].as_number()));
+	}
+	s.context_used = context_.used;
+	s.context_size = context_.size;
+	s.compactions = context_.compactions;
+	s.compact_pre_tokens = context_.last_pre_tokens;
 	last_turn_ = s;
 	turn_finished_ = true;
 	// tools still "running" when the turn ended (interrupted): stopped
@@ -702,8 +817,12 @@ void Conversation::apply_result(const Json& line) {
 			++b.revision;
 		}
 	}
+	// the turn's tool calls (the interrupted ones failed above)
+	tools_.observe(blocks_);
+	last_turn_.tools = tools_.take_turn();
 	Block& b = push(s.error ? Block::Kind::Error : Block::Kind::Result);
 	b.text = format_turn(s);
+	b.context_used = s.context_used;
 	if (s.error && !line["result"].as_string().empty()) b.text += "\n" + line["result"].as_string();
 	else if (s.error && !line["errors"].items().empty()) b.text += "\n" + line["errors"][size_t{ 0 }].as_string();
 	keep_prompts_last();
@@ -1695,7 +1814,7 @@ std::string agent_display_name(std::string_view subagent_type) { return g_agent_
 void set_agent_namer(std::string (*namer)(std::string_view)) { g_agent_namer = namer; }
 
 std::vector<std::string> agent_argv(std::string_view resume_id, std::string_view model, std::string_view permission_mode,
-	std::string_view agents_file, std::string_view agent) {
+	std::string_view agents_file, std::string_view agent, const std::vector<std::string>& add_dirs) {
 	const char* override_cmd = brand::env(kCommandEnv);
 	const std::string cmd = override_cmd && *override_cmd ? override_cmd : "claude";
 	std::vector<std::string> args = { "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -1719,6 +1838,12 @@ std::vector<std::string> agent_argv(std::string_view resume_id, std::string_view
 	if (!agent.empty()) {
 		args.emplace_back("--agent");
 		args.emplace_back(agent);
+	}
+	// the workspace's other folders: Claude Code reads and edits them as it does its own
+	for (const std::string& dir : add_dirs) {
+		if (dir.empty()) continue;
+		args.emplace_back("--add-dir");
+		args.emplace_back(dir);
 	}
 	// run directly: the PATH of the login shell is already ours (core/environment),
 	// and on Windows Process finds claude.exe / claude.cmd through PATHEXT

@@ -512,6 +512,89 @@ void test_permission_options() {
 	CHECK(sent(a2).size() == 1 && sent(a2)[0]["result"]["outcome"]["outcome"].as_string() == "cancelled");
 }
 
+// a workspace of several folders: additionalDirectories when the agent takes it, else the first turn
+// of a new session tells it (the chat and the transcript show what was typed only)
+void test_additional_dirs() {
+	using engine::acp::additional_dirs_note;
+	CHECK(additional_dirs_note({}).empty());
+	CHECK(additional_dirs_note({ "/w/web", "/w/docs" }).find("\n- /w/web\n- /w/docs") != std::string::npos);
+	// offered: on session/new, nothing added to the prompt
+	{
+		Harness h;
+		engine::acp::Options o;
+		o.cwd = "/proj";
+		o.additional_directories = { "/w/web", "/w/docs" };
+		Out out;
+		h.client.begin(o, out);
+		auto o1 = h.feed(result(0, *Json::parse(R"({"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"additionalDirectories":{}}}})")));
+		auto created = find_method(sent(o1), "session/new");
+		CHECK(created && created->operator[]("params")["additionalDirectories"].size() == 2);
+		CHECK(created && created->operator[]("params")["additionalDirectories"][1].as_string() == "/w/docs");
+		CHECK(created && created->operator[]("params")["cwd"].as_string() == "/proj");
+		h.feed(result(1, *Json::parse(R"({"sessionId":"s-1"})")));
+		Out p;
+		h.client.prompt("hello", {}, p);
+		auto pr = find_method(sent(p), "session/prompt");
+		CHECK(pr && (*pr)["params"]["prompt"][0]["text"].as_string() == "hello");
+	}
+	// offered: a resumed session gets them too
+	{
+		Harness h;
+		engine::acp::Options o;
+		o.cwd = "/proj";
+		o.resume_id = "old-1";
+		o.additional_directories = { "/w/web" };
+		Out out;
+		h.client.begin(o, out);
+		auto o1 = h.feed(result(0, *Json::parse(R"({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"additionalDirectories":{}}}})")));
+		auto load = find_method(sent(o1), "session/load");
+		CHECK(load && (*load)["params"]["additionalDirectories"][0].as_string() == "/w/web");
+	}
+	// not offered: no unknown field; the first prompt carries the note, the next one does not
+	{
+		Harness h;
+		engine::acp::Options o;
+		o.cwd = "/proj";
+		o.additional_directories = { "/w/web" };
+		Out out;
+		h.client.begin(o, out);
+		auto o1 = h.feed(result(0, *Json::parse(R"({"protocolVersion":1,"agentCapabilities":{}})")));
+		auto created = find_method(sent(o1), "session/new");
+		CHECK(created && !(*created)["params"].has("additionalDirectories"));
+		h.feed(result(1, *Json::parse(R"({"sessionId":"s-2"})")));
+		Out p;
+		h.client.prompt("fix it", {}, p);
+		h.take(p); // the transcript: what was typed
+		auto pr = find_method(sent(p), "session/prompt");
+		const std::string text = pr ? (*pr)["params"]["prompt"][0]["text"].as_string() : std::string();
+		CHECK(text.starts_with("This workspace also includes these folders") && text.find("- /w/web") != std::string::npos && text.ends_with("\n\nfix it"));
+		bool shown_plain = false;
+		for (const std::string& line : h.transcript) shown_plain = shown_plain || (line.find("fix it") != std::string::npos && line.find("also includes") == std::string::npos);
+		CHECK(shown_plain);
+		h.feed(result(2, *Json::parse(R"({"stopReason":"end_turn"})")));
+		Out p2;
+		h.client.prompt("again", {}, p2);
+		auto pr2 = find_method(sent(p2), "session/prompt");
+		CHECK(pr2 && (*pr2)["params"]["prompt"][0]["text"].as_string() == "again");
+	}
+	// not offered, resumed: it was told when it began
+	{
+		Harness h;
+		engine::acp::Options o;
+		o.cwd = "/proj";
+		o.resume_id = "old-2";
+		o.additional_directories = { "/w/web" };
+		Out out;
+		h.client.begin(o, out);
+		h.feed(result(0, *Json::parse(R"({"protocolVersion":1,"agentCapabilities":{"loadSession":true}})")));
+		h.feed(result(1, Json::object()));
+		Out p;
+		h.client.prompt("more", {}, p);
+		auto pr = find_method(sent(p), "session/prompt");
+		CHECK(pr && (*pr)["params"]["prompt"][0]["text"].as_string() == "more");
+	}
+}
+
 int main() {
 	const fs::path dir = fs::temp_directory_path() / "odin_acp_tests";
 	std::error_code error;
@@ -521,6 +604,7 @@ int main() {
 	test_map_tool();
 	test_turn();
 	test_resume();
+	test_additional_dirs();
 	test_model_variants();
 	test_permission_options();
 	test_client_fs();

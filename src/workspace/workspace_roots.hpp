@@ -7,7 +7,7 @@
 // belongs to. WorkspaceRoots is a plain value: workers take a copy.
 //
 // A workspace file is JSON:
-//   { "folders": [ { "path": "api" }, { "path": "../web", "name": "frontend" } ] }
+//   { "name": "Payments", "folders": [ { "path": "api" }, { "path": "../web", "name": "frontend" } ] }
 // with paths relative to the file (absolute paths work too).
 #pragma once
 
@@ -70,6 +70,7 @@ struct WorkspaceFile {
 	static constexpr const char* kExtension = ".ced-workspace";
 	std::vector<fs::path> folders; // absolute
 	std::vector<std::string> names; // "" where none was given
+	std::string name; // the workspace's own name (the WORKSPACES section, the title); "" none
 
 	static bool is_workspace_file(const fs::path& path);
 	// text of the file and the folder it is in (relative paths resolve there)

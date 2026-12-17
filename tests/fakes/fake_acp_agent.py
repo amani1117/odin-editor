@@ -2,14 +2,16 @@
 """A scripted ACP agent (Agent Client Protocol over stdio) for the editor's end-to-end tests.
 
 One turn: a thought, the plan, a streamed answer, an edit of hello.go in the session's folder
-(asking permission first), a command, then "Done.". `FAKE_ACP_LOG` (a file) gets what the
-client sent. Nothing here talks to a network."""
+(asking permission first), a command, then "Done.". It reports the context window (usage_update
+used / size, 272k; "big" in the prompt fills it to 90%) and the turn's usage (cached tokens too).
+`FAKE_ACP_LOG` (a file) gets what the client sent. Nothing here talks to a network."""
 import json, os, sys, time
 
 log_path = os.environ.get("FAKE_ACP_LOG")
 cwd = os.getcwd()
 session = "fake-sess-1"
 next_id = [1000]
+used = [30000]
 
 
 def send(obj):
@@ -43,7 +45,9 @@ def wait_response(rid):
             return msg
 
 
-def turn(pid):
+def turn(pid, text=""):
+    used[0] = 245000 if "big" in text else used[0] + 8000
+    update({"sessionUpdate": "usage_update", "used": used[0] - 4000, "size": 272000, "cost": {"amount": 0.03, "currency": "USD"}})
     update({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "The user wants hello.go fixed."}})
     update({"sessionUpdate": "plan", "entries": [
         {"content": "Fix hello.go", "priority": "high", "status": "in_progress"},
@@ -81,7 +85,9 @@ def turn(pid):
         {"content": "Fix hello.go", "priority": "high", "status": "completed"},
         {"content": "Run the tests", "priority": "medium", "status": "completed"}]})
     update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "\n\nDone: `hello.go` greets Kiro and the tests pass."}})
-    send({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}})
+    update({"sessionUpdate": "usage_update", "used": used[0], "size": 272000, "cost": {"amount": 0.05, "currency": "USD"}})
+    send({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": used[0], "outputTokens": 700,
+          "cachedReadTokens": used[0] - 6000, "cachedWriteTokens": 3000, "thoughtTokens": 200, "totalTokens": used[0] + 700}}})
 
 
 while True:
@@ -100,7 +106,8 @@ while True:
               "configOptions": [{"id": "model", "category": "model", "type": "select", "currentValue": "auto",
                                  "options": [{"value": "auto", "name": "Auto"}, {"value": "claude-sonnet-4.5", "name": "Claude Sonnet 4.5"}]}]}})
     elif method == "session/prompt":
-        turn(mid)
+        prompt = msg.get("params", {}).get("prompt") or []
+        turn(mid, " ".join(b.get("text", "") for b in prompt if isinstance(b, dict)))
     elif method in ("session/set_mode", "session/set_config_option", "session/set_model"):
         send({"jsonrpc": "2.0", "id": mid, "result": {}})
     elif method == "session/cancel":

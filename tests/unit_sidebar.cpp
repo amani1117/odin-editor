@@ -31,7 +31,7 @@ void test_defaults() {
 	using namespace ed::sidebar;
 	const Ids d = default_order({ "panel.ci", "panel.jira" });
 	// the built-in ones in the order they always had, the external ones before OUTLINE
-	CHECK((d == Ids{ "team", "files", "ai", "live", "panel.ci", "panel.jira", "outline" }));
+	CHECK((d == Ids{ "team", "files", "workspaces", "ai", "live", "panel.ci", "panel.jira", "outline" }));
 	CHECK(!builtin("places")); // SESSION PLACES lives in FILE EXPLORER
 	CHECK(default_order({}).size() == builtin_panels().size());
 	CHECK(builtin("live") && builtin("live")->title == "Live Bots");
@@ -64,13 +64,13 @@ void test_order() {
 	// the ones named first as named; the others after the panel before them by default
 	Layout l;
 	l.order = { "outline", "files" };
-	CHECK((l.arrange(present) == Ids{ "team", "outline", "files", "ai", "live", "panel.ci" }));
+	CHECK((l.arrange(present) == Ids{ "team", "outline", "files", "workspaces", "ai", "live", "panel.ci" }));
 	// each unnamed one right after the panel before it by default, wherever that one went
 	l.order = { "ai", "team" };
-	CHECK((l.arrange(present) == Ids{ "ai", "live", "panel.ci", "outline", "team", "files" }));
+	CHECK((l.arrange(present) == Ids{ "ai", "live", "panel.ci", "outline", "team", "files", "workspaces" }));
 	// the usual case: a full order saved, then a new external panel: after its neighbour (LIVE AGENTS)
 	l.order = { "outline", "files", "live", "ai", "team" };
-	CHECK((l.arrange(present) == Ids{ "outline", "files", "live", "panel.ci", "ai", "team" }));
+	CHECK((l.arrange(present) == Ids{ "outline", "files", "workspaces", "live", "panel.ci", "ai", "team" }));
 	// a panel not there now (LIVE AGENTS off, a panel removed) is skipped but kept in the order
 	l.order = { "panel.gone", "files", "team" };
 	const Ids few = { "team", "files", "outline" };
@@ -88,7 +88,7 @@ void test_order() {
 	CHECK(!d.move(present, "team", 0));
 	CHECK(d.order.empty());
 	CHECK(d.move(present, "team", 2));
-	CHECK((d.arrange(present) == Ids{ "files", "ai", "team", "live", "panel.ci", "outline" }));
+	CHECK((d.arrange(present) == Ids{ "files", "workspaces", "team", "ai", "live", "panel.ci", "outline" }));
 }
 
 void test_hidden() {

@@ -61,7 +61,13 @@ set(SENTRY_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 set(SENTRY_BUILD_RUNTIMESTATIC ON CACHE BOOL "" FORCE)
 set(SENTRY_INTEGRATION_QT OFF CACHE BOOL "" FORCE)
 set(CRASHPAD_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+# libgit2 (included before) declares option(CMAKE_C_EXTENSIONS OFF), a cache entry that reaches every
+# later project: sentry would build in strict ISO C (-std=c11), where glibc hides siginfo_t, ucontext_t
+# and CLOCK_MONOTONIC (sentry.h, sentry_utils.h). Its sources expect the GNU dialect (gnu11): a normal
+# variable shadows the cache entry for sentry's targets alone (crashpad / breakpad / libunwind included).
+set(CMAKE_C_EXTENSIONS ON)
 FetchContent_MakeAvailable(sentry)
+unset(CMAKE_C_EXTENSIONS)
 
 target_link_libraries(odin_sentry INTERFACE sentry::sentry)
 if(MINGW)

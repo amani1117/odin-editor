@@ -137,6 +137,13 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
   folder (Browse…, Clone…), above the past sessions of every engine (Claude Code, Codex, OpenCode, Kiro…) to
   resume. `Mod+Shift+R` switches to any session of any project and engine. Claude Code sessions started in a
   terminal resume in the editor and the other way round.
+- **Workspaces, in one window.** A workspace is a set of folders with its own editor tabs and its own AI
+  sessions, named "Workspace 1", "Workspace 2"… until you rename it. The WORKSPACES section lists this
+  window's workspaces (folders, open sessions, working / needs you); a click switches the window to one in
+  place (its folders, tabs and sessions; the same panels), while the others' sessions keep running in the
+  background. "+" makes a new workspace (its folder, a first session); the list and the last active one
+  come back on restart. A new session starts in the active workspace's folders without asking: in the
+  first, with the others added (Claude Code `--add-dir`, ACP `additionalDirectories` or a note in its first turn).
 - **A chat that reads like a messenger.** Each bot speaks with its mascot, name and color;
   its live bubble says what it does ("running go test · 12s"), Maestro's plan shows as a
   checklist, and a finished turn folds its steps into a footer (steps, thinking time, cost).

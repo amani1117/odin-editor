@@ -3,6 +3,7 @@
 #include "agentmsg/agentmsg_center.hpp"
 
 #include "app/editor_app.hpp"
+#include "analytics/usage_window.hpp"
 #include "board/board_index.hpp"
 #include "session/activity.hpp"
 #include "session/agent_protocol.hpp"
@@ -46,7 +47,7 @@ int64_t now_seconds() {
 // the buttons of the sheet, by name (their user handle: the index)
 const char* const kButtons[] = { "board.view.board", "board.view.timeline", "board.view.flow", "board.view.queue", "board.f.range", "board.f.project", "board.f.agent", "board.f.engine",
 	"board.f.outcome", "board.csv", "board.d.tab.summary", "board.d.tab.files", "board.d.tab.steps", "board.d.copy", "board.d.rerun",
-	"board.d.continue", "board.d.open" };
+	"board.d.continue", "board.d.open", "board.usage" };
 
 const char* const kRanges[] = { "Today", "Last 7 days", "Last 30 days", "All time" };
 const char* const kRangeCaptions[] = { "DONE \xC2\xB7 TODAY", "DONE \xC2\xB7 7 DAYS", "DONE \xC2\xB7 30 DAYS", "DONE" };
@@ -314,6 +315,10 @@ void Board::on_button(Rid button, void* user_data) {
 		else if (name == "board.f.engine") self->open_filter_menu(3);
 		else if (name == "board.f.outcome") self->open_filter_menu(4);
 		else if (name == "board.csv") self->export_csv({});
+		else if (name == "board.usage") { // what the bots spent: AI: Token Usage
+			self->modal_->close();
+			self->app_.usage().open();
+		}
 		else if (name == "board.d.tab.summary") self->show_tab(Tab::Summary);
 		else if (name == "board.d.tab.files") self->show_tab(Tab::Files);
 		else if (name == "board.d.tab.steps") self->show_tab(Tab::Steps);

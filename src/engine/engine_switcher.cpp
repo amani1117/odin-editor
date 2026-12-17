@@ -14,6 +14,7 @@
 #include "engine/engine_detect.hpp"
 #include "engine/engine_picker.hpp"
 #include "engine/engines_window.hpp"
+#include "analytics/usage_window.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -68,6 +69,11 @@ bool EngineSwitcher::build() {
 	Rslot_set_fill(root_, 1.0f);
 	list_ = find_widget(root_, "esw.list");
 	note_ = find_widget(root_, "esw.note");
+	if (const Rid usage = find_widget(root_, "esw.usage"); usage != R_INVALID_ID)
+		on_click(usage, [this] {
+			modal_->close();
+			app_.usage().open();
+		});
 	if (const Rid all = find_widget(root_, "esw.engines"); all != R_INVALID_ID)
 		on_click(all, [this] {
 			modal_->close();

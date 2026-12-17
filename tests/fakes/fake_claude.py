@@ -9,14 +9,23 @@ talks to a network or to the real Claude Code.
   of the editor's MCP tool mark_for_review through the server given by --mcp-config (the remote's
   `odin-editor --mcp`, reaching the editor through the remote server's bridge), the answer, the
   result. A prompt with "permission" first asks the host to allow a Bash command (can_use_tool).
+  Its answers carry usage (cache read / creation) and the result modelUsage's contextWindow (200k);
+  "big" / "huge" in a prompt fill the context to 85% / 92% ("overflow": 214k, past the 200k it reports), and read README.md (~9k tokens),
+  run a command that fails, read README.md again; "/compact" answers with a compact_boundary.
 - `claude plugin ...`: recorded in $HOME/.fake-claude-plugin.log ("marketplace list" names the
   marketplaces added).
 - `claude -p` with a prompt on stdin (drafts): a fixed answer.
-FAKE_CLAUDE_LOG (a file) gets every line the host sent."""
+FAKE_CLAUDE_LOG (a file) gets every line the host sent; FAKE_CLAUDE_ARGV_LOG every start's argv and cwd."""
 import json, os, socket, subprocess, sys, time
 
 args = sys.argv[1:]
 home = os.environ.get("HOME", "/tmp")
+
+# FAKE_CLAUDE_ARGV_LOG (a file): every start's arguments and folder, one JSON line each (the tests of
+# a workspace of several folders read its --add-dir there)
+if os.environ.get("FAKE_CLAUDE_ARGV_LOG"):
+    with open(os.environ["FAKE_CLAUDE_ARGV_LOG"], "a") as f:
+        f.write(json.dumps({"cwd": os.getcwd(), "argv": args}) + "\n")
 
 
 def arg(name):
@@ -113,7 +122,33 @@ def read_line():
     return line
 
 
+context = [24000]  # what the fake's context window holds (its usage lines say it)
+
+
+def usage_now(prompt):
+    # the context grows each turn; "big" fills it to 85% of 200k, "huge" to 92%; "/compact" empties it
+    if "overflow" in prompt:
+        context[0] = 214000  # more than the 200k it reports: a 1M-context model
+    elif "huge" in prompt:
+        context[0] = 184000
+    elif "big" in prompt:
+        context[0] = 170000
+    else:
+        context[0] += 6000
+    return {"input_tokens": 12, "cache_read_input_tokens": context[0] - 2012, "cache_creation_input_tokens": 2000, "output_tokens": 40}
+
+
 def turn(prompt):
+    if prompt.strip().startswith("/compact"):
+        pre = context[0]
+        context[0] = 9000
+        send({"type": "system", "subtype": "init", "session_id": session, "cwd": cwd, "model": "claude-opus-5-5", "permissionMode": "default",
+              "tools": ["Edit", "Bash"], "mcp_servers": [{"name": "odin", "status": "connected"}]})
+        send({"type": "system", "subtype": "compact_boundary", "session_id": session, "compact_metadata": {"trigger": "manual", "pre_tokens": pre}})
+        send({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 900, "num_turns": 1, "result": "", "session_id": session,
+              "total_cost_usd": 0.01, "usage": {"input_tokens": 3, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 900},
+              "modelUsage": {"claude-opus-5-5": {"inputTokens": 3, "outputTokens": 900, "contextWindow": 200000}}})
+        return
     send({"type": "system", "subtype": "init", "session_id": session, "cwd": cwd, "model": "claude-opus-5-5", "permissionMode": "default",
           "tools": ["Edit", "Bash"], "mcp_servers": [{"name": "odin", "status": "connected"}]})
     keep({"type": "user", "timestamp": now(), "message": {"role": "user", "content": prompt}})
@@ -126,6 +161,20 @@ def turn(prompt):
                 break
             pending.append(json.dumps(m) + "\n")
     readme = os.path.join(cwd, "README.md")
+    if any(w in prompt for w in ("big", "huge", "overflow")) and os.path.exists(readme):
+        # what fills a context: a big read (~9k tokens), a command that fails, the same file read again
+        steps = [("toolu_read_1", "Read", {"file_path": readme}, ("README line\n" * 3000), False),
+                 ("toolu_bash_fail", "Bash", {"command": "make test", "description": "Run the tests"}, "make: *** No rule to make target 'test'.  Stop.", True),
+                 ("toolu_read_2", "Read", {"file_path": readme}, ("README line\n" * 3000), False)]
+        for tid, name, tinput, out, failed in steps:
+            use = {"type": "assistant", "message": {"id": "msg_" + tid, "role": "assistant", "model": "claude-opus-5-5", "content": [
+                {"type": "tool_use", "id": tid, "name": name, "input": tinput}]}}
+            res = {"type": "user", "timestamp": now(), "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "content": out, "is_error": failed}]}}
+            send(dict(use, session_id=session))
+            keep(dict(use, timestamp=now()))
+            send(dict(res, session_id=session))
+            keep(res)
     if os.path.exists(readme):
         before = open(readme).read()
         lines = before.splitlines()
@@ -145,11 +194,15 @@ def turn(prompt):
         keep(done)
     marked = call_mcp("mark_for_review", {"files": [{"path": readme, "note": "edited on the remote"}], "summary": "README on " + socket.gethostname()})
     text = "Done on the remote host in %s. mark_for_review: %s" % (cwd, marked)
-    answer = {"type": "assistant", "message": {"id": "msg_answer", "role": "assistant", "model": "claude-opus-5-5", "content": [{"type": "text", "text": text}]}}
+    usage = usage_now(prompt)
+    answer = {"type": "assistant", "message": {"id": "msg_answer", "role": "assistant", "model": "claude-opus-5-5", "content": [{"type": "text", "text": text}],
+                                               "usage": usage}}
     send(dict(answer, session_id=session))
     keep(dict(answer, timestamp=now()))
     send({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 1200, "num_turns": 1, "result": text, "session_id": session,
-          "total_cost_usd": 0, "usage": {"input_tokens": 10, "output_tokens": 20}})
+          "total_cost_usd": 0.04, "usage": usage,
+          "modelUsage": {"claude-opus-5-5": {"inputTokens": usage["input_tokens"], "cacheReadInputTokens": usage["cache_read_input_tokens"],
+                                             "outputTokens": usage["output_tokens"], "contextWindow": 200000}}})
 
 
 while True:

@@ -24,6 +24,7 @@
 #include "session/folder_picker.hpp"
 #include "session/resume_picker.hpp"
 #include "core/raven.hpp"
+#include "workspace/workspace_list.hpp"
 
 #include <Raven.h>
 
@@ -73,7 +74,8 @@ public:
 	// ones it touched) become the workspace, saved per session (session/session_workspace.hpp); its
 	// editor tabs come back and its agent tab is in front. Other sessions keep running.
 	void switch_to_session(const std::string& key, bool start = false);
-	// "AI: New Session...": asks where (recent repositories / worktrees, Browse...), then starts there on the default engine
+	// "AI: New Session": in the workspace's folders when it has them (no question); a window without a
+	// folder asks where (recent repositories / worktrees, Browse...). The default engine.
 	void choose_new_session();
 	// where a new session can run, most relevant first: the current folder, the recent sessions'
 	// folders (the editor's records, then every engine's history), the workspace's roots
@@ -86,6 +88,19 @@ public:
 	// "New Workspace" and the start screen (the editor opened without arguments): one sheet, a new
 	// session on the default engine in a folder above the past sessions of every engine
 	void show_start_screen();
+	// ---- WORKSPACES (workspace/workspaces_panel): a window's workspaces each have their sessions ----
+	// the session belongs to the workspace shown now (its own, else its folder's, else the active one);
+	// `listing`: for the lists, where a session no folder of any workspace holds only shows when open
+	bool belongs(const session::SessionRecord& record, bool listing = false) const;
+	// the session tabs of the shown workspace, in order, and the one in front ("" an editor tab is)
+	std::vector<std::string> shown_sessions(std::string& front) const;
+	// a workspace switched to: its session tabs shown again (reopened from their transcripts when
+	// they are not open), `front` last
+	void show_sessions(const std::vector<std::string>& keys, const std::string& front);
+	// its open sessions: how many, at work, needing the user
+	wslist::Activity activity_of(const std::string& workspace) const;
+	// a workspace closed: its sessions stop
+	void close_sessions_of(const std::string& workspace);
 	// the session that is the context ("" in project mode)
 	const std::string& context_session() const { return context_key_; }
 	// a session or folder belongs to the open workspace: under one of its roots, or
@@ -286,6 +301,7 @@ public:
 		bool draft = false;       // it proposes, never edits (session/approvals)
 		std::string engine;       // its engine ("" the teammate's own, else the default one): a delegation's (flow/)
 		std::string model;        // its model ("" the engine's default)
+		std::string origin = "background"; // who started it, for the usage log: "flow", "routine"
 	};
 	// started in `cwd` with `prompt`, not in front (its tab opens from AI SESSIONS / the inbox);
 	// `done` when its turn ends: its last words and whether it failed. "" when it could not start.
@@ -342,6 +358,7 @@ private:
 	std::unique_ptr<session::ClipsModal> clips_modal_;
 	std::unique_ptr<session::Approvals> approvals_;
 	std::set<std::string> quiet_; // background sessions (routines): no toast of their own
+	std::map<std::string, std::string> origins_; // a background session's origin (the usage log): "flow", "routine"
 	// the context's session: the places it touches join the workspace as it works
 	void auto_add_places();
 	std::string context_key_;

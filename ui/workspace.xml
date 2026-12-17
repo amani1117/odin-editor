@@ -39,7 +39,7 @@
 							<Label Class="dim" FontSize="9" Slot.VAlign="Center">▾</Label>
 						</HBox>
 					</Button>
-					<Label Name="header.crumbs" Slot.VAlign="Center" Class="muted" Wrap="false" MaxWidth="200">Odin</Label>
+					<Label Name="header.crumbs" Slot.VAlign="Center" Class="muted" Wrap="false" MaxWidth="320">Odin</Label>
 					<Label Name="header.file" Slot.VAlign="Center" Class="muted"/>
 					<Border Name="header.branch.box" Class="chip" Padding="7,1" Visibility="Collapsed" Slot.VAlign="Center">
 						<Label Name="header.branch" Class="muted" FontSize="11"/>
@@ -149,8 +149,8 @@
 									<HBox Name="sec.ai.bar" Spacing="4" Slot.Padding="6,6,10,2">
 										<Button Name="sec.ai.toggle" Style="Flat" OnClicked="explorer.section.ai" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.ai.label" Class="section">▾  AI SESSIONS</Label></Button>
 										<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.ai.count" Class="muted" FontSize="10"/></Border>
-										<!-- a new session: the engine (Claude Code, Codex, Gemini...) and the folder, in a sheet -->
-										<Button Name="sec.ai.new" Style="Flat" OnClicked="claude.new" Slot.VAlign="Center" Tooltip="New session: choose the engine (Claude Code, Codex, Gemini…) and the folder">+</Button>
+										<!-- a new session in this workspace: its folders (the first one it runs in, the others beside it); a window without a folder asks for one -->
+										<Button Name="sec.ai.new" Style="Flat" OnClicked="claude.new" Slot.VAlign="Center" Tooltip="New session in this workspace (its folders), on the engine in use">+</Button>
 									</HBox>
 									<!-- the AI sessions of this workspace (every engine): a click opens / focuses the session -->
 									<ScrollBox Slot.Fill="1"><VBox Name="ai.list" Spacing="1" Slot.Padding="4,0,4,4"/></ScrollBox>

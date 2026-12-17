@@ -65,8 +65,13 @@ std::vector<Install> managed_installs(const fs::path& home) {
 #ifdef _WIN32
 	if (const char* appdata = std::getenv("APPDATA")) scan(fs::path(appdata) / "nvm", {}, out); // nvm-windows: %APPDATA%\nvm\v22.15.0
 	if (const char* nvm = std::getenv("NVM_HOME")) scan(fs::path(nvm), {}, out);
-	if (const char* local = std::getenv("LOCALAPPDATA")) scan(fs::path(local) / "fnm_multishells", {}, out);
+	// fnm: %FNM_DIR% or %APPDATA%\fnm, node-versions\v22.15.0\installation\node.exe (not fnm_multishells:
+	// its folders are named <pid>_<timestamp>, which would read as a version)
+	if (const char* fnm = std::getenv("FNM_DIR")) scan(fs::path(fnm) / "node-versions", "installation", out);
 	if (const char* appdata = std::getenv("APPDATA")) scan(fs::path(appdata) / "fnm" / "node-versions", "installation", out);
+	// volta: %VOLTA_HOME% or %LOCALAPPDATA%\Volta, tools\image\node\22.15.0\node.exe
+	if (const char* volta = std::getenv("VOLTA_HOME")) scan(fs::path(volta) / "tools" / "image" / "node", {}, out);
+	else if (const char* local = std::getenv("LOCALAPPDATA")) scan(fs::path(local) / "Volta" / "tools" / "image" / "node", {}, out);
 	scan(home / ".volta" / "tools" / "image" / "node", {}, out);
 #else
 	scan(home / ".nvm" / "versions" / "node", "bin", out);
@@ -74,6 +79,7 @@ std::vector<Install> managed_installs(const fs::path& home) {
 	scan(home / "Library" / "Application Support" / "fnm" / "node-versions", "installation/bin", out);
 	scan(home / ".local" / "share" / "fnm" / "node-versions", "installation/bin", out);
 	scan(home / ".fnm" / "node-versions", "installation/bin", out);
+	if (const char* fnm = std::getenv("FNM_DIR")) scan(fs::path(fnm) / "node-versions", "installation/bin", out);
 	scan(home / ".volta" / "tools" / "image" / "node", "bin", out);
 	scan(home / ".asdf" / "installs" / "nodejs", "bin", out);
 	scan(home / ".local" / "share" / "mise" / "installs" / "node", "bin", out);

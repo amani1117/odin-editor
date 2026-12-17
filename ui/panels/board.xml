@@ -54,6 +54,7 @@
 			<Button Name="board.f.outcome" Style="Flat" Class="pill" Tooltip="Outcome">Any outcome ▾</Button>
 		</WrapBox>
 		<Label Name="board.indexing" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+		<Button Name="board.usage" Style="Flat" Slot.VAlign="Center" Tooltip="What the sessions and bots spent: tokens, cost, cache, context, workflow health (AI: Token Usage…)">Token Usage…</Button>
 		<Button Name="board.csv" Style="Flat" Slot.VAlign="Center" Tooltip="The tasks shown, as a CSV file">Export CSV…</Button>
 	</HBox>
 	<Separator/>

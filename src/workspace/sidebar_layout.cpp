@@ -39,6 +39,7 @@ const std::vector<PanelInfo>& builtin_panels() {
 	static const std::vector<PanelInfo> panels = {
 		{ kTeam, "Team & Bots", "Your bots and what each one does now" },
 		{ kFiles, "File Explorer", "The project's folders, its filter and the new file / folder buttons" },
+		{ kWorkspaces, "Workspaces", "This window's workspaces (folders, tabs, AI sessions): a click switches to one" },
 		{ kAi, "AI Sessions", "The sessions of this workspace, on every engine" },
 		{ kLive, "Live Bots", "Bots running outside this window (a terminal, another window), on every engine" },
 		{ kOutline, "Outline / Symbols", "The symbols of the current file" },

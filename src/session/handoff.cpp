@@ -160,4 +160,100 @@ std::string handoff_prompt(const std::vector<Block>& blocks, const HandoffInfo& 
 	return text;
 }
 
+namespace {
+
+bool is_blank(std::string_view text) { return text.find_first_not_of(" \n\t\r") == std::string_view::npos; }
+
+// a tool's result as a kept step carries it: its head, indented under the step (at most `max` bytes, 40 lines)
+std::string result_lines(std::string_view result, size_t max = 1500) {
+	std::string head = clip(result, max, false);
+	std::string out;
+	size_t lines = 0;
+	for (size_t at = 0; at < head.size() && lines < 40; ++lines) {
+		size_t end = head.find('\n', at);
+		if (end == std::string::npos) end = head.size();
+		std::string_view line(head.data() + at, end - at);
+		while (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+		out += "    " + std::string(line) + "\n";
+		at = end + 1;
+	}
+	if (lines == 40) out += "    \xE2\x80\xA6\n";
+	return out;
+}
+
+} // namespace
+
+std::string curated_transcript(const std::vector<Block>& blocks, const std::vector<bool>& keep, const HandoffInfo& info) {
+	const std::string from = info.from_engine.empty() ? std::string("Agent") : info.from_engine;
+	std::string out = std::format("# Conversation{} (curated: only what was kept)\n", info.title.empty() ? std::string() : " \xC2\xB7 " + clip(info.title, 120));
+	if (!info.cwd.empty()) out += std::format("Folder: {}\n", info.cwd);
+	out += std::format("Engine: {}\n", from);
+	bool steps = false;
+	for (size_t i = 0; i < blocks.size() && i < keep.size(); ++i) {
+		if (!keep[i]) continue;
+		const Block& b = blocks[i];
+		switch (b.kind) {
+		case Block::Kind::User: {
+			const std::string text = without_image_lines(b.text);
+			if (is_blank(text)) break;
+			out += "\n## Me\n\n" + text + "\n";
+			steps = false;
+			break;
+		}
+		case Block::Kind::Text:
+			if (is_blank(b.text)) break;
+			out += b.agent.empty() ? std::format("\n## {}\n\n", from) : std::format("\n### {} reported\n\n", b.agent);
+			out += b.text + "\n";
+			steps = false;
+			break;
+		case Block::Kind::Tool:
+		case Block::Kind::Skill: {
+			if (!steps) out += "\n";
+			out += std::format("- {}{}{}{}\n", b.agent.empty() ? std::string() : "(" + b.agent + ") ", b.tool_name.empty() ? std::string("step") : b.tool_name,
+				b.tool_arg.empty() ? std::string() : ": " + clip(b.tool_arg, 200), b.state == Block::State::Failed ? " (failed)" : "");
+			if (!is_blank(b.result)) out += result_lines(b.result);
+			steps = true;
+			break;
+		}
+		default: break;
+		}
+	}
+	return out;
+}
+
+std::string handoff_from_selection(const std::vector<Block>& blocks, const std::vector<bool>& keep, const HandoffInfo& info, const std::string& notes,
+	const std::string& summary, const std::string& transcript_file, size_t inline_max) {
+	const std::string engine = info.from_engine.empty() ? std::string("this engine") : info.from_engine;
+	std::string text = std::format(
+		"I edited the context of this session on {}: you start afresh with only what I chose to keep of the conversation so far. "
+		"What is not below was left out on purpose: do not look for it or redo it unless I ask. Read it, then answer my message after it "
+		"as if you had been here all along.\n",
+		engine);
+	text += pinned_notes_section(notes);
+	if (!is_blank(summary)) text += "\n<summary>\n" + summary + (summary.ends_with('\n') ? "" : "\n") + "</summary>\n";
+	bool any = false;
+	for (size_t i = 0; i < blocks.size() && i < keep.size() && !any; ++i) {
+		const Block::Kind k = blocks[i].kind;
+		any = keep[i] && (k == Block::Kind::User || k == Block::Kind::Text || k == Block::Kind::Tool || k == Block::Kind::Skill);
+	}
+	if (!any) return text + "\n(Nothing of the conversation itself was kept.)\n";
+	const std::string whole = curated_transcript(blocks, keep, info);
+	if (whole.size() <= inline_max) return text + "\n<conversation>\n" + whole + "</conversation>\n";
+	size_t cut = whole.size() - inline_max / 2;
+	while (cut < whole.size() && (static_cast<unsigned char>(whole[cut]) & 0xC0) == 0x80) ++cut;
+	const size_t para = whole.find("\n## ", cut);
+	if (para != std::string::npos) cut = para + 1;
+	text += std::format("\nThe kept conversation ({} KB) is in {}: read it when you need something that is not below.\n", whole.size() / 1024, transcript_file);
+	text += "\n<latest_part_of_the_conversation>\n" + whole.substr(cut) + "</latest_part_of_the_conversation>\n";
+	return text;
+}
+
+std::string pinned_notes_section(const std::string& notes) {
+	if (is_blank(notes)) return {};
+	std::string body = notes;
+	while (!body.empty() && (body.back() == '\n' || body.back() == ' ' || body.back() == '\r')) body.pop_back();
+	return "\n<pinned_notes>\nFacts I pinned for this session: they hold for the whole session, keep them in mind in everything you do.\n" + body +
+		"\n</pinned_notes>\n";
+}
+
 } // namespace ed::session

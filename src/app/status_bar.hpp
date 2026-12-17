@@ -33,6 +33,7 @@ private:
 	Rid last_editor_ = R_INVALID_ID;
 	int last_line_ = -1, last_column_ = -1;
 	std::string claude_text_;
+	bool started_ = false; // show_claude ran once (at init, before the sessions exist): the sessions are there after it
 	void show_claude();
 	Timer usage_timer_; // the usage read again now and then (an engine's files change without an event)
 };

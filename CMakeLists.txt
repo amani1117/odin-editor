@@ -288,6 +288,7 @@ set(EDITOR_DAEMON_SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/src/session/activity.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/session/session_model.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/session/tool_patterns.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/session/attachments.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/session/text_fit.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/session/usage_limit.cpp

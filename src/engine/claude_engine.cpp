@@ -108,7 +108,8 @@ bool ClaudeEngineSession::start(const StartParams& params) {
 		});
 	};
 	std::vector<std::string> argv = session::agent_argv(params.resume_id, params.model, params.permission_mode, params.agents_file,
-		params.native_agent.empty() ? params.agent : params.native_agent); // a bot run as another Claude Code agent (its persona)
+		params.native_agent.empty() ? params.agent : params.native_agent, // a bot run as another Claude Code agent (its persona)
+		is_remote_cwd(params.cwd) ? std::vector<std::string>{} : params.add_dirs); // (a remote session: its host's folders, not these)
 	// the profile's command and arguments ([ai.engines.claude]), unless ODIN_CLAUDE_CMD overrides it (tests, a wrapper)
 	if (const char* override_cmd = brand::env(session::kCommandEnv); !(override_cmd && *override_cmd) && im.profile.kind == EngineKind::Claude)
 		apply_profile_command(im.profile, argv);

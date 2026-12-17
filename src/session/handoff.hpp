@@ -34,6 +34,20 @@ std::string handoff_transcript(const std::vector<Block>& blocks, const HandoffIn
 std::string handoff_prompt(const std::vector<Block>& blocks, const HandoffInfo& info, const std::string& transcript_file,
 	size_t inline_max = 60000);
 
+// The context editor's handoff ("Edit Context…", session/context_edit): only the KEPT blocks (`keep`: one
+// flag per block; a block past its end is not kept) as markdown, each kept tool call with the head of its
+// result; what was left out is not mentioned at all.
+std::string curated_transcript(const std::vector<Block>& blocks, const std::vector<bool>& keep, const HandoffInfo& info);
+// the first prompt of the same engine restarted with that context: the pinned notes, the summary
+// (either may be blank), then the kept conversation inline when it fits in `inline_max`, else where the
+// file `transcript_file` (written by the caller: curated_transcript) holds it and its latest part inline
+std::string handoff_from_selection(const std::vector<Block>& blocks, const std::vector<bool>& keep, const HandoffInfo& info,
+	const std::string& notes, const std::string& summary, const std::string& transcript_file, size_t inline_max = 400000);
+
+// the notes pinned to a session ("Facts the model must keep"), as a handoff carries them (the context
+// editor's, a later fresh restart's, an engine switch's): "" when they are blank
+std::string pinned_notes_section(const std::string& notes);
+
 // how much of the conversation goes inline before the file is referenced (~100k tokens)
 inline constexpr size_t kHandoffInline = 400000;
 

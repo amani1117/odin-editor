@@ -20,12 +20,60 @@ engine) and opens it; one no history has is resumed by that engine in the curren
 button) continues it in a terminal with its engine's own CLI (`claude --resume`, `codex resume`,
 `agy --conversation`, `kiro-cli chat --resume-id`, `opencode --session`: the profile's
 `resume_args`), hidden for an engine without one (Gemini CLI). The sidebar shows the session's
-TEAM, the file tree, the AI SESSIONS, LIVE BOTS (sessions of any engine running outside
+TEAM, the file tree, the WORKSPACES (this window's workspaces), the AI SESSIONS, LIVE BOTS (sessions of any engine running outside
 this window) and the current file's symbols. Settings › Sidebar switches each panel off (a
 hidden panel does no work) and orders them by dragging; a right click on a panel's header
 hides it, "+ Panels…" at the bottom brings it back (`[sidebar] order / hidden` in
 editor.toml). Each panel keeps its rows inside its own height and scrolls them (a long team,
 a 1x screen at the 1.15 scale Odin starts with there).
+
+**Workspaces, in one window.** A workspace is a chosen set of folders with its own editor tabs and
+its own AI sessions; a window has several and shows one at a time. Their names are "Workspace 1",
+"Workspace 2"… (the smallest number free when it is made) until you rename one; the name shows in
+the header and the window's title ("Workspace 2 › api"). The **WORKSPACES** section of the sidebar
+(beside AI SESSIONS) lists this window's workspaces: the name, its first folder and how many more
+("api + 2 folders"), how many AI sessions it has open and whether one is working or needs you (the
+dot turns green / amber). A click on a row **switches the window to that workspace in place**: its
+folders become the explorer's, its editor tabs come back, its AI session tabs show and AI SESSIONS
+lists only its sessions. The sidebar's panels and their sizes stay exactly as they are (the same
+window, the same panels). Double-click (or F2) renames in place; the right click has Switch to
+Workspace, Rename…, Add Folder…, Remove Folder… (several folders) and Close Workspace (its sessions
+stop, asked first when some are open). In the palette: "Workspace: Rename…", "Workspace: Close
+Workspace", "Workspace: Next / Previous Workspace".
+- **A workspace owns its sessions.** Every AI session belongs to one workspace (a `ws` line in
+  sessions.tsv). The sessions of the workspaces not shown keep running in the background (never
+  stopped by a switch: their tabs just leave the panes); their row in WORKSPACES shows "2 sessions ·
+  needs you". The "needs you" toast's Open switches to that workspace and puts the session in front.
+  An older record (before workspaces) belongs to the workspace whose folders hold its folder, else to
+  the active one (listed there only while it is open).
+- **New Workspace** ("+" of WORKSPACES, or the command): the New Workspace sheet asks for its folder
+  (the list, Browse…, Clone…); a new workspace with that folder is made **in this window**, switched
+  to, and its first AI session starts there. Resuming a past session from the sheet puts it in the
+  workspace that holds its folder, else in a new one for it. Open Folder (and a recent project, Back
+  to Project) does the same without a session: the workspace with exactly those folders is switched
+  to, else a new one is made (a window without a folder yet just takes them).
+- **Switching is cheap and safe.** Sessions are not reloaded or stopped. The editor tabs of the
+  workspace left are saved (under its id in `<config>/workspaces/`) and closed, the other's
+  reopened; unsaved files are never dropped: closing them asks to save as usual, and Cancel keeps
+  you in the workspace you were in.
+- **Kept across restarts** in `<config>/workspaces.json`: the workspaces (id, name, folders, its
+  `.ced-workspace` file, its session tabs and the one in front) and the active one. Odin opened
+  without arguments reopens on the last active workspace, its tabs and session tabs (those are
+  reopened from their transcripts, the next message resumes them). A name given to a workspace saved
+  as a `.ced-workspace` file is written there too (`"name"`) and comes back when the file is opened.
+  The first Odin window keeps the list; another window open at the same time has its own for its
+  life (not written).
+
+**A session sees the whole workspace.** "AI: New Session" (the "+" of AI SESSIONS) starts in the
+active workspace without asking for a folder: in its first folder, with its other folders beside it.
+Only a window without a folder asks where (and that folder becomes its workspace). A session of a
+workspace with several folders runs in one of them (its primary) and works in all: Claude Code gets
+one `--add-dir <folder>` per other folder; an ACP engine (Codex, Gemini, Kiro, OpenCode…) gets them
+as `additionalDirectories` on `session/new` / `load` / `resume` when it offers that capability
+(`sessionCapabilities.additionalDirectories`), else its first turn starts with "This workspace also
+includes these folders (…), you may read and edit them" (the chat shows only what you typed), and
+the editor lets it write files there. The folders go with the session (`dir` lines in
+sessions.tsv): resumed, or switched to another engine, it still has them, and its places keep them.
 
 **Session places.** At the top of the FILE EXPLORER, a collapsible "SESSION PLACES" group
 lists the repositories and worktrees the session works in (added by themselves as it edits,
@@ -213,6 +261,109 @@ next), so Claude Code writes its `custom-title` and `claude --resume` shows the 
 editor never edits transcript files. Clearing a name is editor-side only (Claude Code takes no
 empty name): its last name stays in the transcript but the editor no longer shows it. ACP engines
 keep no names: their names are editor-side only.
+
+## Context window and usage log
+
+Every session header has a **context meter** next to the engine pill: a small bar and
+"64% · 128k/200k", how full the session's context window is. It moves while the bot works (Claude
+Code: each answer's usage; an ACP agent: each `usage_update`), turns amber from 80% and red from
+90%. Its tooltip has the last turn's tokens (fresh input, cache read, cache write, output), the cache
+hit rate, the compactions so far, this session's tool calls and the files it read again (with the
+tokens that cost), and what Odin added to the prompts (handoff, instructions, persona, skills: an
+estimate, characters / 4). From 80% a button frees the window: **Compact** sends `/compact` with a
+short instruction (files touched, decisions, the current task) on an engine that has it (Claude
+Code, or an ACP agent listing `compact`); elsewhere **Continue fresh** starts the same engine anew
+with a short handoff of the session (the whole conversation kept in a file it can read). A
+compaction shows in the chat as "Context compacted (auto) · 142k → summary".
+
+The window's size is the engine's when it says it (Claude Code's `modelUsage.contextWindow`, ACP's
+`usage_update.size`); otherwise an estimate from the model's name (`src/engine/context_window`:
+Claude 200k, `[1m]` models 1M, GPT-5 codex 272k, other GPT-5 400k, Gemini 1M), said so in the
+tooltip. Unknown: the meter shows only the tokens.
+
+### Edit Context…
+
+A wrong context makes the AI keep failing: **Edit Context…** (the meter's menu, or the palette's
+"AI: Edit Context of This Session…", `claude.edit_context`) lets you curate what the model carries,
+on every engine. A modal lists the conversation as the model carries it, grouped by turn: your
+messages, the answers (a bot's report too), each tool call with its result, and the points where the
+context was reset (a compaction, an engine switch / fresh restart / earlier edit). Each item has its
+tokens (an estimate, characters / 4; a turn whose growth the engine measured counts that) and flags:
+**LARGE** (a tool result over 5k tokens), **RE-READ** (a file read again with nothing written to it
+since), **FAILED**, **RETRY**. A checkbox keeps or drops an item or a whole turn; nothing is dropped by
+default. Quick actions: **Drop large tool results**, **Drop failed attempts**, **Keep all**. On a
+message, **Rewind to here** drops everything after it, **Rewind & edit** drops the message too and puts
+it back in the composer. On the right, **Pinned notes** ("Facts the model must keep": "the right file
+is X", "don't use Y"), kept per session in `~/.config/odin/sessions-notes/<key>.md` and sent again on
+every later fresh restart and engine switch; and an optional **Summary**, prefilled from what is kept
+(it follows your choices until you write in it; Refill writes it again). The footer says what stays:
+"Keeps ~42k of ~214k tokens · 12 of 15 items · window 200k".
+
+**Apply** restarts the same engine in the same tab with a fresh context: before your next message it
+gets only the kept items (each kept tool call with the head of its result), the notes and the summary,
+inline (a copy under `~/.config/odin/handoffs/<time>-<key>-edited.md`, referenced only when too big to go
+inline). The chat stays on screen with a line "Context edited: kept N of M items (~Xk tokens), notes:
+…". Nothing is deleted: the engine's old history (Claude Code's transcript, an ACP agent's session)
+stays on disk, the model just no longer sees it. Apply is disabled while a turn runs (the modal says
+why; a conversation that grew while it was open is read again, your choices kept). Cancel, Esc and
+Mod+W change nothing. The model is `src/session/context_edit` (tests: `tests/unit_context_edit.cpp`),
+the modal `src/session/context_editor` + `ui/panels/context_edit.xml`, the handoff
+`handoff_from_selection` in `src/session/handoff`.
+
+Each finished turn and each compaction is appended as one JSON line to
+`~/.config/odin/usage/turns.jsonl` (rotated to `turns-<date>.jsonl` at ~20 MB): session, title,
+engine, model, folder, bot, origin (chat, flow, routine, background, assistant), tokens (fresh
+input, cache read, cache write, output), cost, seconds, context used / size, Odin's injected
+tokens and how the turn used its tools (`tools`: calls by tool, result tokens, files read again,
+reads after a compaction, repeated searches, errors and retries, edit churn, delegations, the
+biggest results). The contract is at the top of `src/session/usage_log.hpp`; the analytics read it.
+
+## Token usage
+
+**AI: Token Usage…** (the palette; **Token Usage…** in the Bots Board's header; **Token usage…** in
+the engine switcher the status bar's engine opens) is a modal of what the AI sessions spent, on every
+engine, read from the usage log above (on a worker; at most the last 60 days). At the top: the range
+(Today hour by hour, 7 days, 30 days), the scope (all projects, or only the sessions that ran in this
+workspace's folders) and the engine (one chip per engine seen in the range).
+
+- **Tiles**: tokens (fresh input, cache read, cache write, output), cost (only what the engines
+  reported: "n/a for Gemini, Kiro…", never guessed), turns and sessions, the cache hit rate
+  (cache read / (fresh + read + write)), the context occupancy at a turn's end, compactions
+  (automatic / manual), the share of the input Odin added (handoffs, instructions, personas, skills),
+  the change against the period before, tool calls per turn.
+- **Tokens per day** (per hour for Today): a stacked bar per day, one colour per series from the
+  theme (fresh input blue, cache read green, cache write purple, output orange); a bar's tooltip has
+  its numbers and cost.
+- **Workflow health** and **Workflow efficiency**: findings computed from the numbers
+  (`src/analytics/usage_model`, unit tested), each with the numbers behind it, ranked by the tokens
+  they could save, "could save ~Xk tokens (~$Y)" only when it can be estimated, **Open** on the ones
+  about a session:
+  - a low cache hit rate (< 50%) on an engine or a session with many turns, on an engine that caches
+    at all: the prompt's beginning changes every turn;
+  - a session compacted automatically twice or more: compact by hand earlier, or start fresh;
+  - a session whose turns end above 80% of the window: every turn is expensive;
+  - Odin's own context above 15% of the input, naming its largest source;
+  - a bot / flow / routine using more than twice its peers' median tokens per turn ("spends a lot"),
+    or far less with errors ("may be under-specified"); one making 2.5× the median tool calls;
+  - a file read again and again in a session; a tool whose results average 8k tokens or more (Bash:
+    pipe through head / grep); tool calls failing or retried (15% or more); repeated searches;
+    files read again after compactions;
+  - the trend against the period before (±25% or more).
+- **Tables**: by engine, model, origin (chat, flows, routines, background, assistant), bot, project,
+  the largest sessions (a click opens or resumes one), and for efficiency: calls per turn, tokens per
+  call, the input's share from tool results, re-read tokens, repeated searches, failed + retried
+  calls, edit churn, subagents, and a **score** 0-100 (100 minus four penalties: re-reads up to −30,
+  failed calls up to −25, calls per turn above the median up to −20, a cache hit below 80% up to −25;
+  its tooltip shows each part). Then the files read again most and the heaviest tool results.
+- **Get Feedback** sends the aggregated numbers and the findings (no conversation, no file names,
+  no session titles; projects by name) to the engine in use through its one-shot mode (another
+  installed engine when it has none) and shows its 3-6 recommendations as Markdown, with who answered
+  and when; the last answer is kept in `~/.config/odin/usage/feedback.md`.
+
+History from before the log: Claude Code's transcripts (`~/.claude/projects`) are read for the time
+before the log's first line, as **estimated** turns (no cost; the window guessed from the model; tool
+calls from the `tool_use` / `tool_result` blocks), marked "(estimated)". `editor_usage_tests
+--fixture <file>` writes a made-up month (several engines, bots, flows, compactions) to try it.
 
 ## Bots Board
 

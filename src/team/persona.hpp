@@ -69,6 +69,7 @@ struct PersonaPlan {
 	std::string carried; // Carried: the text that goes before the first prompt
 	std::string label;   // "persona: agy/revisor", "carried from Claude impl.md", "carried from Kiro ops.json"
 	std::string note;    // why (Auto fell back, the chosen agent is gone...): "" none
+	size_t skills_chars = 0; // Carried: how much of `carried` (at its end) is the bot's skills
 };
 
 // `prompt`: the bot's full instructions (an Odin bot's with its tone and notes; an agent file's body).

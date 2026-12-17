@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <format>
 #include <fstream>
 #include <map>
@@ -307,11 +308,24 @@ static void test_node_runtime() {
 	// folders named by version under a temp home (nvm's layout)
 	const fs::path home = fs::temp_directory_path() / "odin-node-test";
 	fs::remove_all(home);
+#ifdef _WIN32
+	// nvm-windows: %NVM_HOME%\v22.16.0\node.exe (no bin folder)
+	const char* nvm_home_before = std::getenv("NVM_HOME");
+	const std::string nvm_home_saved = nvm_home_before ? nvm_home_before : "";
+	_putenv_s("NVM_HOME", (home / "nvm").string().c_str());
+	fs::create_directories(home / "nvm/v22.16.0");
+	files::write(home / "nvm/v22.16.0/node.exe", "");
+	fs::create_directories(home / "nvm/v16.0.0");
+	files::write(home / "nvm/v16.0.0/node.exe", "");
+	const auto found = ed::node::managed_installs(home);
+	_putenv_s("NVM_HOME", nvm_home_saved.c_str()); // an empty value removes it
+#else
 	fs::create_directories(home / ".nvm/versions/node/v22.16.0/bin");
 	files::write(home / ".nvm/versions/node/v22.16.0/bin/node", "");
 	fs::create_directories(home / ".nvm/versions/node/v16.0.0/bin");
 	files::write(home / ".nvm/versions/node/v16.0.0/bin/node", "");
 	const auto found = ed::node::managed_installs(home);
+#endif
 	// (NVM_DIR and Homebrew's kegs of this machine may add more: only ours are checked, and the order)
 	auto has = [&](int major) { return std::any_of(found.begin(), found.end(), [&](const auto& i) { return i.version.major == major && i.bin.string().starts_with(home.string()); }); };
 	CHECK(has(22) && has(16));

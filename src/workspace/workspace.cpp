@@ -1,4 +1,5 @@
 #include "workspace/workspace.hpp"
+#include "workspace/workspaces_panel.hpp"
 
 #include "app/editor_app.hpp"
 #include "app/session.hpp"
@@ -605,6 +606,8 @@ bool Workspace::save_workspace_as(const fs::path& file) {
 		out.folders.push_back(r.path);
 		out.names.push_back(r.name == r.path.filename().string() ? std::string() : r.name);
 	}
+	// the name the user gave the workspace (WORKSPACES) goes with it: reopened, it is named again
+	if (!session::is_session_workspace(target) && app_.workspaces().custom_name()) out.name = app_.workspaces().name();
 	if (!out.save(target)) {
 		app_.status("Cannot write {}", files::generic(target));
 		return false;
@@ -620,9 +623,50 @@ bool Workspace::save_workspace_as(const fs::path& file) {
 	return true;
 }
 
+bool Workspace::switch_to(const std::vector<fs::path>& folders, const fs::path& file, const std::string& tabs_key, bool restore_layout) {
+	std::vector<fs::path> found;
+	std::vector<std::string> names;
+	std::error_code error;
+	for (const fs::path& f : folders) {
+		if (remote::is_remote_path(f)) {
+			found.emplace_back(remote::canonical(files::generic(f)));
+		} else if (fs::is_directory(f, error)) {
+			found.push_back(fs::weakly_canonical(f, error));
+		} else {
+			app_.status("Workspace folder not found: {}", files::generic(f));
+			continue;
+		}
+		names.emplace_back();
+	}
+	// the names a .ced-workspace file gives its folders
+	if (!file.empty() && !found.empty() && !remote::is_remote_path(found.front())) {
+		if (const auto wf = WorkspaceFile::load(file)) {
+			for (size_t i = 0; i < found.size(); ++i)
+				for (size_t k = 0; k < wf->folders.size() && k < wf->names.size(); ++k)
+					if (files::same_path(wf->folders[k], found[i])) names[i] = wf->names[k];
+		}
+	}
+	WorkspaceRoots next = found.empty() ? WorkspaceRoots() : WorkspaceRoots(found, names);
+	const fs::path next_file = found.empty() ? fs::path() : file;
+	const std::string id = tabs_key;
+	switching_to_ = &id;
+	restore_layout_ = restore_layout;
+	switched_ = false;
+	set_roots(std::move(next), next_file, true);
+	switching_to_ = nullptr;
+	restore_layout_ = true;
+	// a switch the user cancelled (unsaved work) leaves the roots and the tabs as they were
+	return switched_;
+}
+
 void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 	const fs::path old_key = key();
+	const fs::path old_tabs = tabs_key();
 	const bool project_change = switching && (roots_.empty() || !(roots == roots_) || !files::same_path(file, file_));
+	// another project opened from anywhere (Open Folder, a recent, a link, Back to Project): WORKSPACES
+	// decides which of the window's workspaces it is (one with these folders, or a new one) and switches
+	// to it, which comes back here
+	if (project_change && !switching_to_ && !roots.empty() && app_.workspaces().route_open(roots, file)) return;
 	if (project_change) {
 		// Claude's projects belong to the workspace being left (its session brings them back)
 		claude_roots_.clear();
@@ -634,11 +678,15 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 	if (!session_now) context_label_.clear();
 	if (project_change && !roots_.empty()) {
 		// the tabs of the workspace being left are kept for when it is opened again
-		app_.session().save_tabs(old_key);
+		app_.session().save_tabs(old_tabs);
 		if (!app_.docs().close_all()) return; // unsaved work, and the user cancelled
 	}
 	roots_ = std::move(roots);
 	file_ = std::move(file);
+	if (switching_to_) {
+		tabs_key_ = *switching_to_;
+		switched_ = true;
+	}
 	// the place chosen in PLACES: another project starts with everything; a root added keeps it
 	if (project_change) place_scope_.clear();
 	place_scope_key_ = ed::place_scope_key(roots_, place_scope_);
@@ -659,7 +707,12 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 	reindex();
 	watch_remote();
 	for (auto& listener : changed_listeners_) listener(project_change);
-	if (project_change) app_.session().restore_tabs(key());
+	if (project_change) {
+		// the workspace's own tabs; a workspace that has none saved yet: the ones its folder had
+		// (before workspaces had ids), so nothing is lost on the way to the new model
+		if (app_.session().has_tabs(tabs_key()) || tabs_key() == key()) app_.session().restore_tabs(tabs_key(), restore_layout_);
+		else app_.session().restore_tabs(key(), restore_layout_);
+	}
 	app_.refresh_chrome();
 	if (roots_.empty()) app_.status("Closed the folder");
 	else if (remote()) app_.status("Opened {} on {}", display_name(), remote::split_path(roots_.primary())->target.label());

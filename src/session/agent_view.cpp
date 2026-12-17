@@ -1,6 +1,8 @@
 #include "session/agent_view.hpp"
 #include "flow/flow_center.hpp"
 #include "session/handoff.hpp"
+#include "session/context_edit.hpp"
+#include "session/context_editor.hpp"
 #include "core/modal_panel.hpp"
 #include "workspace/file_kind_ui.hpp"
 #include "features/find_widget.hpp"
@@ -11,6 +13,7 @@
 #include "session/sessions.hpp"
 #include "team/presence.hpp"
 
+#include "analytics/usage_window.hpp"
 #include "app/editor_app.hpp"
 #include "ci/ci_center.hpp"
 #include "app/editor_bridge.hpp"
@@ -25,6 +28,7 @@
 #include "session/skill_use.hpp"
 #include "team/claude_config.hpp"
 #include "core/files.hpp"
+#include "core/log.hpp"
 #include "remote/host.hpp"
 #include "remote/remote_ui.hpp"
 #include "remote/routing.hpp"
@@ -79,7 +83,7 @@ constexpr const char* kNudge = "The editor saw no activity from you for a while 
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
 	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces, kAiToggle, kGitToggle, kAiDiffAll, kAiDiff,
 	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed, kClips, kFlow, kDiagnose, kAiGroupToggle, kAiGroupDiff,
-	kBadge, kSidePin, kSideClose, kEngine };
+	kBadge, kSidePin, kSideClose, kEngine, kCompact, kCtxMenu };
 
 // the changes docked at the right (pinned) or in a drawer over the chat: one choice for every session
 bool& changes_docked() {
@@ -227,6 +231,7 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	session_ = std::make_unique<AgentSession>(key_, cwd, record.engine.empty() ? std::string("claude") : record.engine);
 	session_->set_resume_id(record.claude_id);
 	session_->set_extra_env(app_.bridge().claude_env(key_));
+	session_->set_add_dirs(record.add_dirs); // the workspace's other folders (a multi-folder workspace)
 	if (!record.model.empty()) session_->set_model(record.model);
 	if (app_.config().ai_bypass_permissions && record.mode != "plan" && !app_.sessions().is_background(key_))
 		session_->set_permission_mode("bypassPermissions");
@@ -246,12 +251,14 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	session_->on_changed = [this] {
 		if (chat_) chat_->refresh();
 		update_activity();
+		update_context(); // the meter moves while it works
 		// Mod+F open on this conversation: its matches again once the stream pauses
 		if (chat_ && chat_->has_find_marks() && !find_timer_.active())
 			find_timer_.start(0.4, false, [this] { app_.find().refresh_highlights(); });
 	};
 	session_->on_state = [this] {
 		update_header();
+		if (ctx_editor_) ctx_editor_->sync(); // its Apply waits for the turn
 		sync_record();
 		update_activity();
 		push_name();
@@ -315,7 +322,7 @@ void AgentView::apply_persona(const std::string& agent) {
 	if (!bot) return;
 	const team::PersonaPlan plan = app_.team().persona_plan(*bot, session_->engine_id());
 	if (plan.kind == team::PersonaPlan::Kind::Native) session_->set_persona(plan.native, {}, plan.label);
-	else if (plan.kind == team::PersonaPlan::Kind::Carried) session_->set_persona({}, plan.carried, plan.label);
+	else if (plan.kind == team::PersonaPlan::Kind::Carried) session_->set_persona({}, plan.carried, plan.label, plan.skills_chars);
 	else session_->set_persona({}, {}, plan.label);
 }
 
@@ -339,7 +346,7 @@ bool AgentView::switch_engine(const std::string& engine_id, std::string handoff)
 	if (SessionRecord* r = host_.record(key_)) {
 		r->engine = to.id() == "claude" ? std::string() : to.id();
 		// the old engine's session, transcript, model and mode: the new one starts its own
-		r->claude_id.clear();
+		retire_engine_id(*r);
 		r->transcript.clear();
 		r->model.clear();
 		r->mode.clear();
@@ -418,7 +425,9 @@ std::string AgentView::engine_handoff(const std::string& engine_id) const {
 	fs::create_directories(dir, ec);
 	const fs::path file = dir / std::format("{}-{}.md", static_cast<long long>(power::wall_now()), key_.substr(0, 12));
 	files::write(file, handoff_transcript(blocks, info));
-	return handoff_wrap(info.from_engine, files::generic(file), handoff_prompt(blocks, info, files::generic(file), kHandoffInline));
+	// the notes pinned to the session (Edit Context…) go along
+	return handoff_wrap(info.from_engine, files::generic(file),
+		handoff_prompt(blocks, info, files::generic(file), kHandoffInline) + pinned_notes_section(read_pinned_notes(files::config_dir(), key_)));
 }
 
 AgentView::~AgentView() {
@@ -736,6 +745,13 @@ void AgentView::build() {
 	clips_button_ = find_widget(root_, "agent.clips");
 	builds_button_ = find_widget(root_, "agent.builds");
 	bind("agent.engine", kEngine);
+	bind("agent.ctx.compact", kCompact);
+	bind("agent.ctx.label", kCtxMenu);
+	ctx_box_ = find_widget(root_, "agent.ctx");
+	ctx_bar_ = find_widget(root_, "agent.ctx.bar");
+	ctx_label_ = find_widget(root_, "agent.ctx.label");
+	ctx_button_ = find_widget(root_, "agent.ctx.compact");
+	if (ctx_box_ != R_INVALID_ID) Rwidget_set_hit_testable(ctx_box_, R_TRUE); // its tooltip has the details
 	bind("agent.model", kModel);
 	bind("agent.mode", kMode);
 	bind("agent.terminal", kTerminal);
@@ -1178,6 +1194,7 @@ void AgentView::load_transcript(const fs::path& jsonl) {
 				start = end + 1;
 			}
 			conversation->take_turn_finished();
+			conversation->take_compactions(); // a saved session's: logged when they happened
 			conversation->take_files_touched();
 			conversation->settle(); // a saved session: what it did, nothing running
 			return conversation;
@@ -1353,6 +1370,209 @@ void AgentView::update_header() {
 	set_class(mode_button_, "warn", session_->permission_mode() == "bypassPermissions");
 	const bool busy = state == AgentSession::State::Working || state == AgentSession::State::Waiting;
 	set_visible(stop_button_, busy);
+	update_context();
+}
+
+// ---- the context meter ----
+
+std::string AgentView::context_text() const {
+	const AgentSession::ContextView c = session_->context();
+	if (c.used <= 0 && c.compactions > 0 && session_->conversation().context().compacted) return "compacted";
+	return context_label(c.used, c.size);
+}
+
+std::string AgentView::context_tooltip() const {
+	const AgentSession::ContextView c = session_->context();
+	const ContextUsage& raw = session_->conversation().context();
+	std::string tip;
+	if (c.used > 0) {
+		const int p = context_percent(c.used, c.size);
+		tip = p >= 0 ? std::format("Context window: {} of {} tokens used ({}%)", short_tokens(c.used), short_tokens(c.size), p)
+					 : std::format("Context window: {} tokens used (size not known)", short_tokens(c.used));
+	} else {
+		tip = raw.compacted ? "Context window: compacted, the next answer tells how full it is" : "Context window: not measured yet";
+	}
+	if (c.size_estimated) tip += "\nSize: an estimate for this model (the engine does not report it)";
+	const TurnStats& t = session_->conversation().last_turn();
+	if (t.input_tokens > 0 || t.output_tokens > 0) {
+		tip += std::format("\nLast turn: {} in \xC2\xB7 {} cache read \xC2\xB7 {} cache write \xC2\xB7 {} out", short_tokens(t.fresh_input),
+			short_tokens(t.cache_read), short_tokens(t.cache_write), short_tokens(t.output_tokens));
+		if (t.input_tokens > 0) tip += std::format("\nCache hit rate: {}%", (t.cache_read * 100 + t.input_tokens / 2) / t.input_tokens);
+	}
+	tip += c.compactions == 0 ? std::string("\nCompactions: none yet")
+							  : std::format("\nCompactions: {} (last: {}{})", c.compactions, raw.last_trigger,
+									raw.last_pre_tokens > 0 ? ", " + short_tokens(raw.last_pre_tokens) + " before" : std::string());
+	if (const ToolStats& tools = session_->conversation().tool_totals(); tools.calls > 0) {
+		tip += std::format("\nThis session: {} tool call{} \xC2\xB7 {} file{} re-read", tools.calls, tools.calls == 1 ? "" : "s", tools.files_reread,
+			tools.files_reread == 1 ? "" : "s");
+		if (tools.dup_read_tokens > 0) tip += std::format(" (~{} tokens)", short_tokens(tools.dup_read_tokens));
+		if (tools.dup_searches > 0) tip += std::format(" \xC2\xB7 {} repeated search{}", tools.dup_searches, tools.dup_searches == 1 ? "" : "es");
+	}
+	const Injected& in = session_->injected();
+	if (in.total() > 0) {
+		std::string parts;
+		auto part = [&](const char* name, int64_t chars) {
+			if (chars <= 0) return;
+			parts += (parts.empty() ? "" : ", ") + std::format("{} {}", name, short_tokens(Injected::tokens(chars)));
+		};
+		part("handoff", in.handoff);
+		part("instructions", in.instructions);
+		part("persona", in.persona);
+		part("skills", in.skills);
+		part("other", in.other);
+		tip += std::format("\nAdded by Odin (estimate): ~{} tokens ({})", short_tokens(Injected::tokens(in.total())), parts);
+	}
+	return tip;
+}
+
+bool AgentView::can_compact() const {
+	const engine::EngineProfile* p = engine::Registry::get().engine(session_->engine_id()).profile_of();
+	if (p && p->kind == engine::EngineKind::Claude) return true; // Claude Code's builtin /compact
+	for (const engine::Command& c : session_->commands()) {
+		if (c.name == "compact") return true;
+	}
+	return false;
+}
+
+void AgentView::compact_context() {
+	const auto st = session_->state();
+	if (st == AgentSession::State::Working || st == AgentSession::State::Waiting) {
+		app_.status("The bot is working: compact once this turn is over.");
+		return;
+	}
+	if (can_compact()) {
+		session_->send("/compact Keep: the files touched and why, the decisions made, the current task and its next steps.");
+		if (chat_) chat_->scroll_to_bottom();
+		focus_composer();
+		return;
+	}
+	// no compaction there: the same engine starts a new session with a short handoff of this one
+	const engine::Engine& eng = engine::Registry::get().engine(session_->engine_id());
+	HandoffInfo info;
+	info.from_engine = info.to_engine = eng.name();
+	if (const SessionRecord* r = host_.record(key_)) info.title = r->title;
+	info.cwd = files::generic(session_->cwd());
+	info.session_id = session_->session_id();
+	const std::vector<Block>& blocks = session_->conversation().blocks();
+	std::error_code ec;
+	const fs::path dir = files::config_dir() / "handoffs";
+	fs::create_directories(dir, ec);
+	const fs::path file = dir / std::format("{}-{}-fresh.md", static_cast<long long>(power::wall_now()), key_.substr(0, 12));
+	files::write(file, handoff_transcript(blocks, info));
+	// compact: the summary and the latest part inline (~4k tokens), the whole conversation in the file
+	session_->restart_fresh(handoff_wrap(info.from_engine, files::generic(file),
+		handoff_prompt(blocks, info, files::generic(file), 16000) + pinned_notes_section(read_pinned_notes(files::config_dir(), key_))));
+	forget_engine_session();
+	session_->conversation().add_notice(std::format("Continuing fresh: your next message starts a new {} session with a summary of this one "
+		"(the whole conversation is in {})", eng.name(), files::generic(file)));
+	ctx_shown_.clear();
+	update_context();
+	if (chat_) chat_->refresh();
+	focus_composer(); // the next message goes there (Enter must not press the button again)
+}
+
+void AgentView::forget_engine_session() {
+	// a fresh start: the record no longer points at the old engine session (a restart of the editor
+	// would resume it, with the context just dropped); its name stays
+	if (SessionRecord* r = host_.record(key_)) {
+		retire_engine_id(*r);
+		r->transcript.clear();
+		if (r->custom_title.empty() && !r->title.empty()) r->custom_title = r->title;
+		refresh_title(*r);
+	}
+}
+
+void AgentView::edit_context() {
+	if (!valid()) return;
+	if (!ctx_editor_) ctx_editor_ = std::make_unique<ContextEditor>(app_, *this);
+	ctx_editor_->open();
+}
+
+void AgentView::test_context_edit(const std::string& what) {
+	if (!ctx_editor_) ctx_editor_ = std::make_unique<ContextEditor>(app_, *this);
+	ctx_editor_->test(what);
+}
+
+bool AgentView::apply_context_edit(const ContextEdit& edit, const std::string& notes, const std::string& summary) {
+	const auto st = session_->state();
+	if (st == AgentSession::State::Working || st == AgentSession::State::Waiting || st == AgentSession::State::Starting) {
+		app_.status("The bot is working: edit the context once this turn is over.");
+		return false;
+	}
+	const engine::Engine& eng = engine::Registry::get().engine(session_->engine_id());
+	HandoffInfo info;
+	info.from_engine = info.to_engine = eng.name();
+	if (const SessionRecord* r = host_.record(key_)) info.title = r->title;
+	info.cwd = files::generic(session_->cwd());
+	info.session_id = session_->session_id();
+	const std::vector<Block>& blocks = session_->conversation().blocks();
+	const std::vector<bool> keep = edit.keep_mask();
+	// the notes stay with the session: every later fresh restart / engine switch carries them too
+	write_pinned_notes(files::config_dir(), key_, notes);
+	// what is handed over, kept as a file too (as every handoff); referenced only when too big to go inline
+	std::error_code ec;
+	const fs::path dir = files::config_dir() / "handoffs";
+	fs::create_directories(dir, ec);
+	const fs::path file = dir / std::format("{}-{}-edited.md", static_cast<long long>(power::wall_now()), key_.substr(0, 12));
+	std::string copy = curated_transcript(blocks, keep, info);
+	if (const std::string pinned = pinned_notes_section(notes); !pinned.empty()) copy += "\n" + pinned;
+	if (summary.find_first_not_of(" \n\t\r") != std::string::npos) copy += "\n<summary>\n" + summary + "\n</summary>\n";
+	files::write(file, copy);
+	session_->restart_fresh(
+		handoff_wrap(info.from_engine, files::generic(file), handoff_from_selection(blocks, keep, info, notes, summary, files::generic(file), kHandoffInline)));
+	forget_engine_session();
+	log::breadcrumb("session", std::format("{} context edited: kept {} of {}", key_.substr(0, 8), edit.kept_count(), edit.total_count()));
+	session_->conversation().add_notice(context_edited_notice(edit, notes));
+	if (!edit.composer_text().empty()) set_composer_text(edit.composer_text());
+	ctx_shown_.clear();
+	update_context();
+	sync_record();
+	if (chat_) {
+		chat_->refresh();
+		chat_->scroll_to_bottom();
+	}
+	focus_composer();
+	return true;
+}
+
+void AgentView::update_context() {
+	if (!valid() || ctx_box_ == R_INVALID_ID) return;
+	const AgentSession::ContextView c = session_->context();
+	const std::string text = context_text();
+	const int p = context_percent(c.used, c.size);
+	const int level = p >= 90 ? 2 : p >= 80 ? 1 : 0;
+	const bool offer = level > 0;
+	const bool compacts = offer && can_compact();
+	const std::string shown = std::format("{}|{}|{}|{}|{}|{}|{}", text, level, offer, compacts, session_->conversation().last_turn().output_tokens,
+		session_->conversation().context().revision, session_->injected().total() + session_->conversation().tool_totals().calls);
+	if (shown == ctx_shown_) return;
+	ctx_shown_ = shown;
+	set_visible(ctx_box_, !text.empty());
+	set_text(ctx_label_, text);
+	set_visible(ctx_bar_, p >= 0);
+	if (p >= 0) Rprogress_bar_set_value(ctx_bar_, static_cast<float>(std::min(p, 100)) / 100.0f);
+	set_class(ctx_label_, "muted", level == 0);
+	set_class(ctx_label_, "t-amber", level == 1);
+	set_class(ctx_label_, "t-red", level == 2);
+	// the bar in the label's color (amber / red as the theme has them); the accent below 80%
+	if (level == 0) Rwidget_clear_color(ctx_bar_, R_COLOR_ACCENT);
+	else {
+		// the theme's warning / danger color (the label is a button now: its text color is not the class's)
+		float r = 0, g = 0, b = 0, a = 1;
+		Rwidget_get_color(ctx_bar_, level == 2 ? R_COLOR_DANGER : R_COLOR_WARNING, &r, &g, &b, &a);
+		Rwidget_set_color(ctx_bar_, R_COLOR_ACCENT, r, g, b, 1.0f);
+	}
+	const std::string tip = context_tooltip();
+	Rwidget_set_tooltip(ctx_box_, tip.c_str());
+	set_visible(ctx_button_, offer);
+	if (offer) {
+		set_text(ctx_button_, compacts ? "Compact" : "Continue fresh");
+		set_class(ctx_button_, "t-red", level == 2);
+		set_class(ctx_button_, "t-amber", level == 1);
+		const std::string button_tip = compacts ? "Summarize the conversation so far to free up the context window (/compact)"
+			: "This engine cannot compact: start it afresh with a short summary of this session (the next message goes there)";
+		Rwidget_set_tooltip(ctx_button_, button_tip.c_str());
+	}
 }
 
 void AgentView::sync_record() {
@@ -1418,6 +1638,8 @@ void AgentView::on_clicked(Rid, void* user_data) {
 		if (self->host_.show_clips) self->host_.show_clips(self->key_);
 		break;
 	case kFlow: self->app_.flows().open(self->key_); break;
+	case kCompact: self->compact_context(); break;
+	case kCtxMenu: self->choose_context(); break;
 	case kEngine: self->choose_engine(); break;
 	case kModel: self->choose_model(); break;
 	case kMode: self->choose_mode(); break;
@@ -1574,6 +1796,7 @@ void AgentView::choose_model() {
 		}
 	}
 	menu_is_model_ = true;
+	menu_is_ctx_ = false;
 	menu_is_engine_ = false;
 	if (menu_ != R_INVALID_ID && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
 	menu_ = Rwidget_create(R_WIDGET_MENU);
@@ -1601,6 +1824,7 @@ void AgentView::choose_engine() {
 	menu_values_.clear();
 	menu_is_model_ = false;
 	menu_is_engine_ = true;
+	menu_is_ctx_ = false;
 	if (menu_ != R_INVALID_ID && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
 	menu_ = Rwidget_create(R_WIDGET_MENU);
 	const engine::Registry& registry = engine::Registry::get();
@@ -1630,10 +1854,46 @@ void AgentView::choose_engine() {
 	open_menu(engine_button_);
 }
 
+void AgentView::choose_context() {
+	menu_values_.clear();
+	menu_is_model_ = false;
+	menu_is_engine_ = false;
+	menu_is_ctx_ = true;
+	if (menu_ != R_INVALID_ID && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
+	menu_ = Rwidget_create(R_WIDGET_MENU);
+	// what the tooltip says, as lines of the menu
+	const std::string tip = context_tooltip();
+	for (size_t at = 0; at < tip.size();) {
+		size_t end = tip.find('\n', at);
+		if (end == std::string::npos) end = tip.size();
+		if (end > at) Rwidget_set_enabled(Rmenu_add_item(menu_, tip.substr(at, end - at).c_str()), R_FALSE);
+		at = end + 1;
+	}
+	Rmenu_add_separator(menu_);
+	size_t i = 0;
+	auto add = [&](const std::string& value, const std::string& label, bool enabled) {
+		menu_values_.push_back(value);
+		const Rid item = Rmenu_add_item(menu_, label.c_str());
+		Rmenu_item_set_clicked_callback(item, &AgentView::on_menu_item, this);
+		Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(++i)));
+		if (!enabled) Rwidget_set_enabled(item, R_FALSE);
+	};
+	const bool idle = session_->state() == AgentSession::State::Idle;
+	if (can_compact()) add("compact", "Compact Now (summarize the conversation, /compact)", idle);
+	else add("compact", "Continue Fresh (this engine, from a short summary)", idle);
+	add("edit", "Edit Context\xE2\x80\xA6 (choose what the model keeps, pin facts)", true);
+	const std::string engine_name = engine::Registry::get().short_name(session_->engine_id());
+	add("usage-engine", std::format("Token Usage: This Project on {}\xE2\x80\xA6", engine_name), true);
+	add("usage-project", "Token Usage: This Project\xE2\x80\xA6", true);
+	add("usage-all", "Token Usage & Analytics: Everything\xE2\x80\xA6", true);
+	open_menu(ctx_label_);
+}
+
 void AgentView::choose_mode() {
 	menu_values_.clear();
 	menu_is_model_ = false;
 	menu_is_engine_ = false;
+	menu_is_ctx_ = false;
 	if (menu_ != R_INVALID_ID && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
 	menu_ = Rwidget_create(R_WIDGET_MENU);
 	// another engine: the modes its profile maps onto its own (Codex: read-only, auto, full access)
@@ -1664,6 +1924,17 @@ void AgentView::on_menu_item(Rid item, void* user_data) {
 	const auto index = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(item));
 	if (index == 0 || index > self->menu_values_.size()) return;
 	const std::string value = self->menu_values_[index - 1];
+	if (self->menu_is_ctx_) {
+		EditorApp* app = &self->app_;
+		const std::string engine = self->session_->engine_id();
+		if (value == "compact") self->compact_context();
+		else if (value == "edit") post_ui([self, alive = std::weak_ptr<bool>(self->alive_)] {
+			if (const auto a = alive.lock(); a && *a) self->edit_context();
+		});
+		else if (value == "usage-all") post_ui([app] { app->commands().run("ai.usage"); });
+		else post_ui([app, engine, all = value == "usage-project"] { app->usage().open_for_project(all ? std::string() : engine); });
+		return;
+	}
 	if (self->menu_is_engine_) {
 		const std::string key = self->key_;
 		if (value == "settings") {

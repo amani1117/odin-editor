@@ -84,7 +84,7 @@ void Session::save() {
 			// a plain folder, or roots not saved in a file yet: all of them
 			for (const WorkspaceRoot& r : ws.roots().list()) out += "folder=" + files::generic(r.path) + "\n";
 		}
-		save_tabs(ws.key());
+		save_tabs(ws.tabs_key());
 	}
 	// the last project (a session as the context keeps it for "Back to Project")
 	if (!ws.last_project().empty()) out += "project=" + files::generic(ws.last_project()) + "\n";
@@ -110,10 +110,24 @@ void Session::save_tabs(const fs::path& folder) {
 	files::write(tabs_file(folder), text);
 }
 
-bool Session::restore_tabs(const fs::path& folder) {
+bool Session::has_tabs(const fs::path& folder) const {
+	std::error_code error;
+	return !folder.empty() && fs::exists(tabs_file(folder), error);
+}
+
+bool Session::restore_tabs(const fs::path& folder, bool layout) {
 	std::string text;
 	if (folder.empty() || !files::read(tabs_file(folder), text)) return false;
 	restoring_ = true;
+	if (!layout) {
+		// the explorer as the window has it (the same panels whichever workspace is shown)
+		for (const std::string key : { "explorer_sections=", "explorer_visible=" }) {
+			const size_t at = text.find(key);
+			if (at == std::string::npos || (at > 0 && text[at - 1] != '\n')) continue;
+			const size_t end = text.find('\n', at);
+			text.erase(at, end == std::string::npos ? std::string::npos : end - at + 1);
+		}
+	}
 	if (const size_t at = text.find("searched="); at != std::string::npos && at + 11 < text.size()) {
 		app_.workspace().set_searched(Workspace::Scope::Folders, text[at + 9] == '1');
 		app_.workspace().set_searched(Workspace::Scope::Claude, text[at + 11] == '1');

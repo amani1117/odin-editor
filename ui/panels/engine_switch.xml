@@ -11,6 +11,7 @@
 	</ScrollBox>
 	<HBox Spacing="8">
 		<Label Class="dim" FontSize="11" Slot.VAlign="Center" Slot.Fill="1">Saved as [ai] engine in editor.toml · Esc close</Label>
+		<Button Name="esw.usage" Style="Flat" Tooltip="What every engine spent: tokens, cost, cache, context (AI: Token Usage…)">Token usage…</Button>
 		<Button Name="esw.engines" Style="Flat" Tooltip="Every engine's MCP servers, agents, skills and permissions">All engines…</Button>
 	</HBox>
 </VBox>

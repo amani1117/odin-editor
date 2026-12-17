@@ -24,6 +24,7 @@
 #include "team/team.hpp"
 #include "terminal/terminal_panel.hpp"
 #include "workspace/workspace.hpp"
+#include "workspace/workspaces_panel.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -431,7 +432,7 @@ void Explorer::set_collapsed(Section section, bool collapsed, bool by_user) {
 	if (s.collapsed == collapsed) return;
 	s.collapsed = collapsed;
 	update_headers();
-	if (by_user && app_.workspace().has_folder()) app_.session().save_tabs(app_.workspace().key());
+	if (by_user && app_.workspace().has_folder()) app_.session().save_tabs(app_.workspace().tabs_key());
 }
 
 // Opening a pane: once the splitter was dragged its weights are heights in logical units,
@@ -627,7 +628,7 @@ void Explorer::set_searched(int scope, bool included) {
 	const auto which = static_cast<Workspace::Scope>(scope);
 	if (ws.searched(which) == included) return;
 	ws.set_searched(which, included);
-	if (ws.has_folder()) app_.session().save_tabs(ws.key());
+	if (ws.has_folder()) app_.session().save_tabs(ws.tabs_key());
 	update_headers();
 	const std::string message = ws.searches_anything()
 		? std::format("{} {} search.", sections_[static_cast<size_t>(scope == 0 ? kFiles : kPlaces)].title, included ? "is in" : "is out of")
@@ -642,7 +643,7 @@ Explorer::ExtraSection* Explorer::extra(const std::string& id) {
 	return nullptr;
 }
 
-void Explorer::add_section(const std::string& id, const std::string& title, Rid content, const std::string& toggle_command) {
+void Explorer::add_section(const std::string& id, const std::string& title, Rid content, const std::string& toggle_command, Rid header_extra) {
 	if (splitter_ == R_INVALID_ID || strip_ == R_INVALID_ID || extra(id)) return;
 	auto escape = [](const std::string& text) {
 		std::string out;
@@ -678,6 +679,14 @@ void Explorer::add_section(const std::string& id, const std::string& title, Rid 
 	x.count_label = Rwidget_find(x.pane, "x.count");
 	x.label2 = Rwidget_find(x.strip_head, "x.label");
 	x.count_label2 = Rwidget_find(x.strip_head, "x.count");
+	if (header_extra != R_INVALID_ID) {
+		// the header row: the toggle button's parent
+		if (const Rid head = Rwidget_get_parent(Rwidget_get_parent(x.label)); head != R_INVALID_ID) {
+			Rwidget_add_child(head, header_extra);
+			Rslot_set_auto(header_extra);
+			Rslot_set_valign(header_extra, R_VALIGN_CENTER);
+		}
+	}
 	Rwidget_add_child(x.pane, content);
 	Rslot_set_fill(content, 1.0f);
 	Rwidget_set_clipping(x.pane, R_TRUE); // its rows stay inside its height (as the XML's sections: Clip)
@@ -922,6 +931,8 @@ void Explorer::panel_visibility_changed(const std::string& id, bool shown) {
 		if (shown) app_.team().refresh_strip();
 	} else if (id == sidebar::kOutline) {
 		if (shown) app_.outline().rebuild_mini();
+	} else if (id == sidebar::kWorkspaces) {
+		if (shown) app_.workspaces().rebuild_rows();
 	} else {
 		app_.panels().set_active(id, shown); // LIVE AGENTS, an external panel: its file watched or not
 	}

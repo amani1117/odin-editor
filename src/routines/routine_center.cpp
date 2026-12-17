@@ -559,6 +559,7 @@ void RoutineCenter::start(Pending p) {
 	how.title = std::format("\xE2\x9A\x99 {} \xC2\xB7 {}", r->name, p.trigger);
 	how.draft = r->mode != "run";
 	how.mode = "default";
+	how.origin = "routine";
 	std::string prompt = routines::expand(r->prompt, p.vars);
 	if (how.draft)
 		prompt += "\n\n(Routine in draft mode: do not edit files, do not commit, push or post anything. Your last message is the draft the user "

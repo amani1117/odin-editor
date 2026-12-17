@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "Edit Context..." (src/session/context_editor.cpp): what the model of a session carries, item by item.
+  On the left the conversation grouped by turn (filled in code: a checkbox keeps or drops an item or a
+  whole turn, "Rewind to here" on a message); on the right the pinned notes and the summary that go
+  with the curated context. Apply restarts the same engine in the same tab with only what is kept.
+-->
+<VBox Spacing="0">
+	<HBox Spacing="8" Slot.Padding="16,10,16,8">
+		<Label Name="ctxe.head" Class="dim" FontSize="12" Slot.VAlign="Center" Slot.Fill="1"> </Label>
+		<Button Name="ctxe.large" Style="Flat" Slot.VAlign="Center" Tooltip="Uncheck every tool result over 5k tokens (the model can run the tool again if it needs it)">Drop large tool results</Button>
+		<Button Name="ctxe.failed" Style="Flat" Slot.VAlign="Center" Tooltip="Uncheck every tool call that failed: the dead ends the model keeps tripping over">Drop failed attempts</Button>
+		<Button Name="ctxe.all" Style="Flat" Slot.VAlign="Center" Tooltip="Check everything again">Keep all</Button>
+	</HBox>
+	<Separator/>
+	<HBox Spacing="0" Slot.Fill="1">
+		<ScrollBox Slot.Fill="1">
+			<VBox Name="ctxe.list" Spacing="8" Slot.Padding="16,12,14,16"/>
+		</ScrollBox>
+		<Separator Orientation="Vertical"/>
+		<VBox Width="340" Spacing="6" Slot.Padding="14,12,14,10">
+			<Label Class="caption">PINNED NOTES</Label>
+			<Label Class="dim" FontSize="11" Wrap="true">Facts the model must keep ("the right file is X", "don't use Y"). Kept with this session and sent again on every fresh restart and engine switch.</Label>
+			<Border Class="card" Padding="4" Slot.Fill="1">
+				<VBox Name="ctxe.notes.box"/>
+			</Border>
+			<HBox Spacing="8">
+				<Label Class="caption" Slot.VAlign="Center" Slot.Fill="1">SUMMARY</Label>
+				<Button Name="ctxe.summary.refill" Style="Flat" Slot.VAlign="Center" Tooltip="Write it again from what is checked now">Refill</Button>
+			</HBox>
+			<Label Class="dim" FontSize="11" Wrap="true">Optional: goes before the kept conversation. Prefilled from what is kept; clear it to send none.</Label>
+			<Border Class="card" Padding="4" Slot.Fill="1">
+				<VBox Name="ctxe.summary.box"/>
+			</Border>
+		</VBox>
+	</HBox>
+	<Separator/>
+	<VBox Spacing="4" Slot.Padding="16,8,16,10">
+		<HBox Spacing="8">
+			<Label Name="ctxe.footer" Class="name" FontSize="13" Slot.VAlign="Center"> </Label>
+			<Label Name="ctxe.composer" Class="dim" FontSize="11" Slot.VAlign="Center" Visibility="Collapsed"> </Label>
+			<Spacer Slot.Fill="1"/>
+			<Label Name="ctxe.why" Class="t-amber" FontSize="11" Slot.VAlign="Center" Visibility="Collapsed"> </Label>
+			<Button Name="ctxe.cancel" Style="Flat" Slot.VAlign="Center" Tooltip="Close: nothing changes (Esc)">Cancel</Button>
+			<Button Name="ctxe.apply" Class="pill" Slot.VAlign="Center" Tooltip="Restart this engine in this tab with only what is kept, the notes and the summary: your next message goes there">Apply</Button>
+		</HBox>
+		<Label Class="dim" FontSize="10.5" Wrap="true">Token counts are estimates (characters / 4), a turn the engine measured counts its measure. Nothing is deleted: the engine's old history stays on disk (its transcript), the model just no longer sees what you drop.</Label>
+	</VBox>
+</VBox>

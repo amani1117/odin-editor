@@ -146,6 +146,7 @@ public:
 			how.mode = r.mode.empty() ? std::string("default") : r.mode;
 			how.engine = r.engine;
 			how.model = model;
+			how.origin = "flow";
 			key = app_.sessions().start_background(fs::path(r.cwd), r.prompt, how, {});
 		}
 		if (key.empty()) return fail("the session could not start in " + r.cwd);

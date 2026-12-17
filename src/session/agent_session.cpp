@@ -2,6 +2,7 @@
 
 #include "core/files.hpp"
 #include "engine/engine_usage.hpp"
+#include "engine/context_window.hpp"
 #include "core/log.hpp"
 #include "core/power.hpp"
 #include "core/raven.hpp"
@@ -25,6 +26,15 @@ AgentSession::Forwarder& forwarder() {
 } // namespace
 
 void AgentSession::set_forwarder(Forwarder f) { forwarder() = std::move(f); }
+
+namespace {
+AgentSession::UsageDescriber& usage_describer() {
+	static AgentSession::UsageDescriber d;
+	return d;
+}
+} // namespace
+
+void AgentSession::set_usage_describer(UsageDescriber d) { usage_describer() = std::move(d); }
 
 AgentSession::ModelsObserver& AgentSession::models_observer() {
 	static ModelsObserver observer;
@@ -67,6 +77,7 @@ engine::StartParams AgentSession::params() const {
 	p.system_prompt = system_prompt_;
 	p.mcp_config = mcp_config_;
 	p.disallowed_tools = disallowed_tools_;
+	p.add_dirs = add_dirs_;
 	return p;
 }
 
@@ -77,6 +88,7 @@ bool AgentSession::start() {
 	backend_->on_events = [this, alive](std::vector<engine::Event> events) {
 		if (const auto a = alive.lock(); a && *a) on_events(std::move(events));
 	};
+	system_counted_ = false; // Claude Code gets the system prompt again with this process
 	if (!backend_->start(params())) {
 		backend_.reset();
 		const engine::Engine& eng = engine::Registry::get().engine(engine_id_);
@@ -105,8 +117,12 @@ void AgentSession::on_events(std::vector<engine::Event> events) {
 	}
 	const bool changed = !events.empty() || conversation_.size() != before;
 	if (conversation_.take_files_touched() && on_files_touched) on_files_touched();
+	log_compactions();
 	if (conversation_.take_turn_finished()) {
 		in_turn_ = false;
+		injected_open_ = false;
+		conversation_.note_injected(turn_injected_);
+		log_turn();
 		// a background agent's prompt outlives the turn: still waiting for the user
 		set_state(conversation_.pending_approvals() > 0 ? State::Waiting : State::Idle);
 		if (on_turn_finished) on_turn_finished();
@@ -319,15 +335,31 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 	// so does the bot's definition carried to it (its persona, team/persona.hpp)
 	std::string first;
 	const bool fresh = session_id().empty();
+	// what Odin adds of its own, counted for the usage log (a turn's sends add up: queued messages)
+	if (!injected_open_) turn_injected_ = {};
+	injected_open_ = true;
+	Injected& injected = turn_injected_;
 	// the engine switch: the conversation so far, before anything else (a transcript hides it again)
-	if (!handoff_.empty() && fresh) first += std::exchange(handoff_, {}) + "\n\n";
+	if (!handoff_.empty() && fresh) {
+		injected.handoff += static_cast<int64_t>(handoff_.size());
+		first += std::exchange(handoff_, {}) + "\n\n";
+	}
 	if (!carried_.empty() && !carried_sent_ && fresh) {
 		carried_sent_ = true;
+		injected.skills += static_cast<int64_t>(carried_skills_);
+		injected.persona += static_cast<int64_t>(carried_.size() - carried_skills_);
 		first += carried_ + "\n";
 	}
 	if (!system_prompt_.empty() && !takes_system_prompt() && !prompt_sent_ && fresh) {
 		prompt_sent_ = true;
+		injected.instructions += static_cast<int64_t>(system_prompt_.size());
 		first += "<instructions>\n" + system_prompt_ + "\n</instructions>\n\n";
+	}
+	// Claude Code: the system prompt went with its start (--append-system-prompt), in every call's
+	// context; counted with the first message of each process
+	if (!system_prompt_.empty() && takes_system_prompt() && !system_counted_) {
+		system_counted_ = true;
+		injected.instructions += static_cast<int64_t>(system_prompt_.size());
 	}
 	backend_->send(first.empty() ? text : first + text, images);
 	set_state(State::Working);
@@ -359,6 +391,7 @@ void AgentSession::switch_engine(const std::string& engine, std::string handoff)
 	backend_.reset(); // the old engine's process ends here; its late events are dropped with it
 	conversation_.settle();
 	conversation_.forget_session();
+	conversation_.reset_context();
 	engine_id_ = engine::Registry::get().engine(engine).id();
 	resume_id_.clear();
 	model_.clear();
@@ -377,6 +410,73 @@ void AgentSession::switch_engine(const std::string& engine, std::string handoff)
 	log::breadcrumb("session", std::format("{} switched to {}", key_.substr(0, 8), engine_id_));
 	set_state(State::Idle);
 	if (on_changed) on_changed();
+}
+
+void AgentSession::restart_fresh(std::string handoff) {
+	stopped_by_user_ = true;
+	backend_.reset(); // this context ends here; the next message starts a new session of the engine
+	conversation_.settle();
+	conversation_.forget_session();
+	conversation_.reset_context();
+	resume_id_.clear();
+	commands_.clear();
+	status_ = Json::object();
+	carried_sent_ = false;
+	prompt_sent_ = false;
+	in_turn_ = false;
+	handoff_ = std::move(handoff);
+	log::breadcrumb("session", std::format("{} restarted fresh on {}", key_.substr(0, 8), engine_id_));
+	set_state(State::Idle);
+	if (on_changed) on_changed();
+}
+
+AgentSession::ContextView AgentSession::context() const {
+	const ContextUsage& c = conversation_.context();
+	ContextView v;
+	v.used = c.used;
+	v.size = c.size;
+	v.compactions = c.compactions;
+	if (v.size <= 0) {
+		const std::string& live = conversation_.info().model;
+		v.size = engine::context_window_estimate(engine_id_, live.empty() ? model_ : live);
+		if (v.size <= 0 && !live.empty()) v.size = engine::context_window_estimate(engine_id_, model_);
+		v.size_estimated = v.size > 0;
+	}
+	// more in it than the window holds: the size is wrong (a 1M-context model the engine or the
+	// estimate called 200k): the next size up, as an estimate
+	if (v.size > 0 && v.used > v.size) {
+		v.size = v.used <= 1'000'000 ? 1'000'000 : (v.used / 100'000 + 1) * 100'000;
+		v.size_estimated = true;
+	}
+	return v;
+}
+
+UsageMeta AgentSession::usage_meta() const {
+	UsageMeta m;
+	m.session = key_;
+	m.engine = engine_id_.empty() ? std::string("claude") : engine_id_;
+	m.model = conversation_.last_turn().model.empty() ? conversation_.info().model : conversation_.last_turn().model;
+	if (m.model.empty()) m.model = model_;
+	m.cwd = files::generic(cwd_);
+	m.bot = agent_;
+	m.title = conversation_.title();
+	if (usage_describer()) usage_describer()(*this, m.title, m.origin);
+	return m;
+}
+
+void AgentSession::log_turn() {
+	TurnStats s = conversation_.last_turn();
+	if (s.context_size <= 0) s.context_size = context().size; // the estimate (engine/context_window)
+	const int64_t now = static_cast<int64_t>(power::wall_now());
+	if (!usage_append(usage_dir(), usage_turn_line(usage_meta(), s, now), now)) log::warn(std::format("usage log: cannot write {}", files::generic(usage_dir())));
+}
+
+void AgentSession::log_compactions() {
+	const std::vector<Compaction> seen = conversation_.take_compactions();
+	if (seen.empty()) return;
+	const UsageMeta meta = usage_meta();
+	const int64_t now = static_cast<int64_t>(power::wall_now());
+	for (const Compaction& c : seen) usage_append(usage_dir(), usage_compaction_line(meta, c, now), now);
 }
 
 void AgentSession::stop() {

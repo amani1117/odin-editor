@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "AI: Token Usage…" (src/analytics/usage_window.cpp): what the AI sessions spent, every engine.
+  The range, the scope and the engine at the top; on the left the numbers (tiles, the chart, workflow
+  health, workflow efficiency, the breakdowns), filled in code; on the right the engine's feedback on
+  them (Get Feedback), kept until asked again.
+-->
+<VBox Spacing="0">
+	<HBox Spacing="8" Slot.Padding="16,10,16,8">
+		<Border Class="segmented" Padding="2" Slot.VAlign="Center">
+			<HBox Spacing="2">
+				<Button Name="usage.range.today" Style="Flat" Class="seg" Tooltip="Since midnight, hour by hour">Today</Button>
+				<Button Name="usage.range.week" Style="Flat" Class="seg active" Tooltip="Today and the 6 days before">7 days</Button>
+				<Button Name="usage.range.month" Style="Flat" Class="seg" Tooltip="Today and the 29 days before">30 days</Button>
+			</HBox>
+		</Border>
+		<Border Class="segmented" Padding="2" Slot.VAlign="Center">
+			<HBox Spacing="2">
+				<Button Name="usage.scope.all" Style="Flat" Class="seg active" Tooltip="Every folder a session ran in">All projects</Button>
+				<Button Name="usage.scope.project" Style="Flat" Class="seg" Tooltip="Only the sessions that ran in this workspace's folders">This project</Button>
+			</HBox>
+		</Border>
+		<WrapBox Name="usage.engines" Spacing="4" Slot.Fill="1" Slot.VAlign="Center"/>
+		<Label Name="usage.status" Class="dim" FontSize="11" Slot.VAlign="Center"> </Label>
+		<Button Name="usage.refresh" Style="Flat" Slot.VAlign="Center" Tooltip="Read the usage log again">Refresh</Button>
+	</HBox>
+	<Separator/>
+	<HBox Spacing="0" Slot.Fill="1">
+		<ScrollBox Slot.Fill="1">
+			<VBox Name="usage.body" Spacing="14" Slot.Padding="16,12,14,16"/>
+		</ScrollBox>
+		<Separator Orientation="Vertical"/>
+		<VBox Width="340" Spacing="6" Slot.Padding="14,12,14,10">
+			<HBox Spacing="8">
+				<Label Class="caption" Slot.VAlign="Center" Slot.Fill="1">FEEDBACK</Label>
+				<Button Name="usage.feedback" Class="pill" Slot.VAlign="Center" Tooltip="Ask the engine in use for recommendations on these numbers (its one-shot mode: no tools, nothing kept)">Get Feedback</Button>
+			</HBox>
+			<Label Name="usage.fb.by" Class="dim" FontSize="11" Wrap="true"> </Label>
+			<VBox Name="usage.fb.view" Slot.Fill="1"/>
+			<Label Class="dim" FontSize="10.5" Wrap="true">Sends only the numbers shown and the findings: no conversation, no file names, projects by name.</Label>
+		</VBox>
+	</HBox>
+	<Separator/>
+	<HBox Spacing="8" Slot.Padding="16,6,16,8">
+		<Label Name="usage.source" Class="dim" FontSize="11" Slot.VAlign="Center" Slot.Fill="1"> </Label>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">Click a session to open it · Esc close</Label>
+	</HBox>
+</VBox>

@@ -38,6 +38,8 @@ namespace session {
 class SubagentViewer;
 class SkillSheet;
 class StatusSheet;
+class ContextEditor;
+class ContextEdit;
 }
 
 class EditorApp;
@@ -145,6 +147,18 @@ public:
 	void apply_bypass(bool on);
 	// the engine pill's menu: what it runs on, "Continue in <engine>…" for the others
 	void choose_engine();
+	// the context meter's menu: its numbers, compact / continue fresh, Token Usage
+	void choose_context();
+	// Continue fresh / Edit Context: the record drops the old engine session id (its name stays)
+	void forget_engine_session();
+	// "Edit Context…" (the context menu, the palette's claude.edit_context): the modal that curates what the
+	// model carries (session/context_editor); tests: EDITOR_RUN ctx-edit:<what>
+	void edit_context();
+	void test_context_edit(const std::string& what);
+	// the context editor's Apply: the same engine restarted fresh in this tab with only what `edit` keeps,
+	// the pinned notes (saved with the session) and the summary; false (and why, on the status bar)
+	// while a turn runs
+	bool apply_context_edit(const ContextEdit& edit, const std::string& notes, const std::string& summary);
 	// only the change groups of these folders (an external panel's selected item); empty: all
 	void set_scope_filter(std::vector<fs::path> scope);
 	void refresh_changes();
@@ -217,11 +231,22 @@ public:
 	void show_status();
 	// tests: the composer's slash list, the status sheet's text
 	std::string test_engine_dump() const;
+	// tests / the status bar: the context meter's text ("64% · 128k/200k", "" none) and its tooltip
+	std::string context_text() const;
+	std::string context_tip() const { return context_tooltip(); }
 
 private:
 	void build();
 	void send();
 	void update_header();
+	// the header's context meter (how full the window is) and its Compact / Continue fresh button
+	void update_context();
+	// the meter's button: /compact on an engine that has it, else the same engine afresh with a handoff
+	bool can_compact() const;
+	void compact_context();
+	std::string context_tooltip() const;
+	Rid ctx_box_ = R_INVALID_ID, ctx_bar_ = R_INVALID_ID, ctx_label_ = R_INVALID_ID, ctx_button_ = R_INVALID_ID;
+	std::string ctx_shown_; // what the meter shows now (label|level|button): repainted only when it changes
 	std::string agent_status_, agent_state_;
 	void update_files();
 	void update_sections();
@@ -270,6 +295,7 @@ private:
 	std::unique_ptr<MentionPicker> mentions_;
 	std::unique_ptr<SlashPicker> slash_;
 	std::unique_ptr<StatusSheet> status_sheet_;
+	std::unique_ptr<ContextEditor> ctx_editor_;
 	bool status_wanted_ = false;            // the sheet waits for the engine's status answers
 	std::set<std::string> mcp_dismissed_;   // "needs sign-in" notices put off ("Later")
 	void wire_engine();                     // the session's engine callbacks, the slash list (once built)
@@ -296,6 +322,7 @@ private:
 	Rid menu_ = R_INVALID_ID;
 	std::vector<std::string> menu_values_;
 	bool menu_is_model_ = false;
+	bool menu_is_ctx_ = false;    // the context meter's menu
 	bool menu_is_engine_ = false; // the engine pill's menu: "Continue in <engine>…"
 	Rid engine_button_ = R_INVALID_ID;
 

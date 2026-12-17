@@ -25,6 +25,7 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/session/session_workspace.cpp
 	${PROJECT_SOURCE_DIR}/src/session/clips.cpp
 	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/tool_patterns.cpp
 	${PROJECT_SOURCE_DIR}/src/session/chat_search.cpp
 	${PROJECT_SOURCE_DIR}/src/session/skill_use.cpp
 	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
@@ -207,6 +208,7 @@ add_executable(editor_acp_tests
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
 	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
 	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/tool_patterns.cpp
 	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
 	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
 	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
@@ -231,6 +233,84 @@ endif()
 set_source_files_properties(${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>")
 add_test(NAME unit_acp COMMAND editor_acp_tests)
 
+# How much a session uses, every engine: the cache split, the context window, compactions, the usage
+# log's lines (src/session/usage_log, src/engine/context_window, the ACP client's usage)
+add_executable(editor_usage_log_tests
+	unit_usage_log.cpp
+	${PROJECT_SOURCE_DIR}/src/session/usage_log.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/context_window.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
+	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/tool_patterns.cpp
+	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
+	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
+	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/session/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
+	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
+target_include_directories(editor_usage_log_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_usage_log_tests PRIVATE raven::raven)
+if(WIN32)
+	target_compile_definitions(editor_usage_log_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_usage_log_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_usage_log COMMAND editor_usage_log_tests)
+
+# "Edit Context…": the items of a conversation, their tokens and flags, the quick actions, the rewind, the
+# pinned notes, the handoff of only what is kept (src/session/context_edit, src/session/handoff)
+add_executable(editor_context_edit_tests
+	unit_context_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/context_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/handoff.cpp
+	${PROJECT_SOURCE_DIR}/src/session/usage_log.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/context_window.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
+	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/tool_patterns.cpp
+	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
+	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
+	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/session/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
+	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
+target_include_directories(editor_context_edit_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_context_edit_tests PRIVATE raven::raven)
+if(WIN32)
+	target_compile_definitions(editor_context_edit_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_context_edit_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_context_edit COMMAND editor_context_edit_tests)
+
 # The AI engines as data, the engine choice, the handoff to another engine, and a Codex-shaped ACP
 # adapter (tests/fakes/fake_codex_acp.py) through the ACP client (src/engine, src/session/handoff)
 add_executable(editor_engines_tests
@@ -249,6 +329,7 @@ add_executable(editor_engines_tests
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
 	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
 	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/tool_patterns.cpp
 	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
 	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
 	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
@@ -327,6 +408,7 @@ add_executable(editor_daemon_tests
 	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
 	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
 	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/tool_patterns.cpp
 	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
 	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
 	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
@@ -363,6 +445,7 @@ add_executable(editor_mr_tests
 	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
 	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
 	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/tool_patterns.cpp
 	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
 	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
 	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
@@ -399,6 +482,7 @@ add_executable(editor_clone_tests
 	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
 	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
 	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/tool_patterns.cpp
 	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
 	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
 	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
@@ -600,6 +684,7 @@ add_executable(editor_board_tests
 	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
 	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
 	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/tool_patterns.cpp
 	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
 	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
 	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
@@ -618,6 +703,21 @@ if(MSVC)
 	target_compile_options(editor_board_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_board COMMAND editor_board_tests)
+
+# "AI: Token Usage…" (src/analytics): the turn log read tolerantly, the aggregation, the workflow-health
+# insights, the history estimated from transcripts, the "Get Feedback" prompt and its cached answer
+add_executable(editor_usage_tests
+	unit_usage_model.cpp
+	${PROJECT_SOURCE_DIR}/src/analytics/usage_model.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_usage_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(WIN32)
+	target_compile_definitions(editor_usage_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_usage_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_usage_model COMMAND editor_usage_tests)
 
 # The embedded browser's pure side (src/browser): WebSocket framing, the DevTools protocol's ids and
 # events, selectors, source candidates, source maps, link routing; end to end against a headless
@@ -660,6 +760,7 @@ add_executable(editor_session_names_tests
 	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
 	${PROJECT_SOURCE_DIR}/src/session/session_index.cpp
 	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/tool_patterns.cpp
 	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
 	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
 	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
@@ -770,6 +871,7 @@ add_executable(editor_flow_tests
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
 	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
 	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/tool_patterns.cpp
 	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
 	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
 	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
@@ -825,6 +927,7 @@ add_executable(editor_agentmsg_tests
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
 	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
 	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/tool_patterns.cpp
 	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
 	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
 	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
@@ -867,3 +970,21 @@ if(MSVC)
 	target_compile_options(editor_sidebar_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_sidebar COMMAND editor_sidebar_tests)
+
+# WORKSPACES (several per window, one shown): default names "Workspace N", list operations, which
+# workspace a session belongs to, workspaces.json read back, a .ced-workspace file's name (src/workspace/workspace_list)
+add_executable(editor_workspaces_tests
+	unit_workspaces.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/workspace_list.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/workspace_roots.cpp
+	${PROJECT_SOURCE_DIR}/src/remote/target.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_workspaces_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(WIN32)
+	target_compile_definitions(editor_workspaces_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_workspaces_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_workspaces COMMAND editor_workspaces_tests)

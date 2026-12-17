@@ -28,6 +28,16 @@
 		<Border Name="agent.state.box" Class="chip" Padding="8,2" Slot.VAlign="Center">
 			<Label Name="agent.state" FontSize="11" Class="muted">idle</Label>
 		</Border>
+		<!-- how full the context window is (session/agent_view: update_context): a small bar and
+		     "64% · 128k/200k" (amber from 80%, red from 90%); its tooltip says the last turn's tokens; a click: the context menu (details, compact / continue fresh, Token Usage).
+		     From 80%: Compact (/compact when the engine has it) or Continue fresh (the same engine, a handoff) -->
+		<Border Name="agent.ctx" Class="chip" Padding="8,2" Slot.VAlign="Center" Visibility="Collapsed">
+			<HBox Spacing="6">
+				<ProgressBar Name="agent.ctx.bar" Value="0" Width="36" Height="4" Slot.VAlign="Center"/>
+				<Button Name="agent.ctx.label" Style="Flat" Class="muted" Slot.VAlign="Center">0%</Button>
+			</HBox>
+		</Border>
+		<Button Name="agent.ctx.compact" Class="pill" Visibility="Collapsed" Tooltip="Free up the context window">Compact</Button>
 		<!-- macOS pop-up buttons: the engine (Claude Code, Codex, Gemini CLI...: read-only for a session,
 		     its menu continues the session in another one), the model, the permission mode (amber when it bypasses the prompts) -->
 		<Button Name="agent.engine" Class="popup" Tooltip="The engine this session runs on (click: continue in another engine)">engine</Button>

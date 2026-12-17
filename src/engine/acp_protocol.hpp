@@ -44,8 +44,17 @@ struct Options {
 	std::string mode;          // wanted mode / agent id ("" the agent's default; "a|b" the first one offered)
 	Json mcp_servers = Json::array(); // ACP McpServer[]: {name, command, args, env: [{name, value}]}
 	bool client_fs = false;    // offer fs/read_text_file and fs/write_text_file
+	// the workspace's other folders (absolute): ACP's additionalDirectories when the agent offers
+	// it (sessionCapabilities.additionalDirectories), else told in a new session's first turn
+	std::vector<std::string> additional_directories;
 	std::string client_name = "odin", client_version = "1";
 };
+
+// what a new session is told with its first turn when the agent cannot take additionalDirectories:
+// "This workspace also includes these folders: …" ("" when there are none)
+std::string additional_dirs_note(const std::vector<std::string>& dirs);
+// the agent takes additionalDirectories (its initialize answer's agentCapabilities)
+bool supports_additional_dirs(const Json& agent_capabilities);
 
 // The line-diff hunks of an edit, in Claude's structuredPatch shape ({oldStart, oldLines,
 // newStart, newLines, lines: [" ctx", "-old", "+new"]}); `offset`: the line (0-based) of the
@@ -134,6 +143,8 @@ private:
 	std::string agent_name_;
 	std::string acp_session_, editor_session_;
 	bool loading_ = false; // session/load replays history: not shown again (the transcript has it)
+	bool dirs_note_pending_ = false; // the next prompt carries additional_dirs_note (not shown in the chat)
+	void add_dirs_to(Json& params, bool fresh);
 	std::vector<std::pair<std::string, std::vector<std::pair<std::string, std::string>>>> queued_;
 	int64_t turn_started_ms_ = 0;
 	// the models and modes the agent offers
@@ -141,8 +152,9 @@ private:
 	std::string model_, mode_, model_config_id_;
 	std::vector<std::string> modes_; // the agent's modes (Kiro: its agents)
 	bool model_by_config_ = false;
-	// usage_update: the session's cost so far (USD)
+	// usage_update: the session's cost so far (USD), the context window (used / size; 0 unknown)
 	double cost_usd_ = 0.0;
+	int64_t context_used_ = 0, context_size_ = 0;
 	// the message being streamed
 	enum class Open { None, Text, Thought } open_ = Open::None;
 	std::string open_id_, open_text_;
@@ -165,6 +177,10 @@ private:
 	};
 	std::map<std::string, Ask> asks_;
 };
+
+// a PromptResponse's usage (ACP: inputTokens, cachedReadTokens, cachedWriteTokens, thoughtTokens...) in
+// the shape of Claude's result usage (input_tokens = the fresh input, cache_read_input_tokens...)
+Json result_usage(const Json& usage);
 
 // ---- the transcript of an ACP session (Claude's .jsonl shape) ----
 // where the editor keeps the transcripts of `engine` sessions run in `cwd`:

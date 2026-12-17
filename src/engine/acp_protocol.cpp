@@ -326,6 +326,7 @@ void Client::on_response(const Json& msg, Out& out) {
 				e.text = std::format("The agent could not resume that session ({}): this goes on in a new one.", why);
 				out.events.push_back(std::move(e));
 				Json params = Json::object({ { "cwd", Json(options_.cwd) }, { "mcpServers", options_.mcp_servers } });
+				add_dirs_to(params, true);
 				session_req_ = request("session/new", std::move(params), out);
 				return;
 			}
@@ -372,8 +373,37 @@ bool Client::authenticate(Out& out) {
 	return true;
 }
 
+std::string additional_dirs_note(const std::vector<std::string>& dirs) {
+	std::string list;
+	for (const std::string& d : dirs) {
+		if (!d.empty()) list += "\n- " + d;
+	}
+	if (list.empty()) return {};
+	return "This workspace also includes these folders (besides the working directory), you may read and edit them:" + list;
+}
+
+bool supports_additional_dirs(const Json& caps) { return caps["sessionCapabilities"]["additionalDirectories"].is_object(); }
+
+// the workspace's other folders: the protocol's field when the agent takes it, else the first turn tells
+// a new session (a resumed one was told when it began)
+void Client::add_dirs_to(Json& params, bool fresh) {
+	std::vector<std::string> dirs;
+	for (const std::string& d : options_.additional_directories)
+		if (!d.empty()) dirs.push_back(d);
+	if (dirs.empty()) return;
+	if (supports_additional_dirs(agent_caps_)) {
+		Json list = Json::array();
+		for (const std::string& d : dirs) list.push(Json(d));
+		params.set("additionalDirectories", std::move(list));
+		dirs_note_pending_ = false;
+	} else if (fresh) {
+		dirs_note_pending_ = true;
+	}
+}
+
 void Client::open_session(Out& out) {
 	Json params = Json::object({ { "cwd", Json(options_.cwd) }, { "mcpServers", options_.mcp_servers } });
+	add_dirs_to(params, options_.resume_id.empty());
 	if (!options_.resume_id.empty()) {
 		params.set("sessionId", Json(options_.resume_id));
 		if (agent_caps_["sessionCapabilities"]["resume"].is_object()) {
@@ -390,6 +420,7 @@ void Client::open_session(Out& out) {
 		e.text = "This agent cannot resume a session: the conversation goes on in a new one (it does not remember the chat above).";
 		out.events.push_back(std::move(e));
 		Json fresh = Json::object({ { "cwd", Json(options_.cwd) }, { "mcpServers", options_.mcp_servers } });
+		add_dirs_to(fresh, true);
 		session_req_ = request("session/new", std::move(fresh), out);
 		return;
 	}
@@ -500,13 +531,31 @@ void Client::send_prompt(const std::string& text, const std::vector<std::pair<st
 		e.text = "This agent does not take images: only the text was sent.";
 		out.events.push_back(std::move(e));
 	}
-	blocks.push(Json::object({ { "type", "text" }, { "text", Json(text) } }));
+	// a new session of a multi-folder workspace hears of its other folders once (the chat shows what was typed)
+	const std::string note = dirs_note_pending_ ? additional_dirs_note(options_.additional_directories) : std::string();
+	dirs_note_pending_ = false;
+	blocks.push(Json::object({ { "type", "text" }, { "text", Json(note.empty() ? text : note + "\n\n" + text) } }));
 	shown.push(Json::object({ { "type", "text" }, { "text", Json(text) } }));
 	Json line = Json::object({ { "type", "user" }, { "message", Json::object({ { "role", "user" }, { "content", std::move(shown) } }) },
 		{ "timestamp", Json(stamp()) }, { "sessionId", Json(editor_session_) }, { "cwd", Json(options_.cwd) } });
 	record(std::move(line), out); // the chat shows the message already
 	turn_started_ms_ = now_ms();
 	prompt_id_ = request("session/prompt", Json::object({ { "sessionId", Json(acp_session_) }, { "prompt", std::move(blocks) } }), out);
+}
+
+Json result_usage(const Json& usage) {
+	// ACP's Usage {inputTokens, outputTokens, totalTokens, thoughtTokens, cachedReadTokens, cachedWriteTokens}
+	// (snake_case accepted too) -> Claude's shape, input_tokens the FRESH input. The agents count the
+	// cached part inside inputTokens (OpenAI's way) or beside it: inside when it is at least the cached part.
+	auto num = [&](const char* camel, const char* snake) { return usage[camel].as_number(usage[snake].as_number()); };
+	const double read = num("cachedReadTokens", "cached_read_tokens");
+	const double write = num("cachedWriteTokens", "cached_write_tokens");
+	double input = num("inputTokens", "input_tokens");
+	if (input >= read + write) input -= read + write;
+	Json out = Json::object({ { "input_tokens", input }, { "output_tokens", num("outputTokens", "output_tokens") },
+		{ "cache_read_input_tokens", read }, { "cache_creation_input_tokens", write } });
+	if (const double thought = num("thoughtTokens", "thought_tokens"); thought > 0) out.set("thought_tokens", thought);
+	return out;
 }
 
 void Client::turn_ended(const Json& result, bool error, std::string_view message, Out& out) {
@@ -530,12 +579,11 @@ void Client::turn_ended(const Json& result, bool error, std::string_view message
 	// pending questions of this turn are over
 	for (auto& [rid, ask] : asks_) respond(ask.id, Json::object({ { "outcome", Json::object({ { "outcome", "cancelled" } }) } }), out);
 	asks_.clear();
-	const Json& usage = result["usage"];
 	Json line = Json::object({ { "type", "result" }, { "subtype", error ? "error_during_execution" : "success" }, { "is_error", error },
 		{ "duration_ms", static_cast<double>(now_ms() - turn_started_ms_) }, { "num_turns", 1 }, { "total_cost_usd", cost_usd_ },
-		{ "stop_reason", Json(stop) },
-		{ "usage", Json::object({ { "input_tokens", usage["inputTokens"].as_number(usage["input_tokens"].as_number()) },
-					   { "output_tokens", usage["outputTokens"].as_number(usage["output_tokens"].as_number()) } }) } });
+		{ "stop_reason", Json(stop) }, { "usage", result_usage(result["usage"]) } });
+	if (context_used_ > 0 || context_size_ > 0)
+		line.set("odin_context", Json::object({ { "used", static_cast<double>(context_used_) }, { "size", static_cast<double>(context_size_) } }));
 	both(std::move(line), out);
 	if (!queued_.empty()) {
 		auto next = std::move(queued_.front());
@@ -610,7 +658,9 @@ void Client::on_request(const Json& msg, Out& out) {
 		const std::string shown_id = tool_id.empty() ? std::string() : out_id(tools_[tool_id], tool_id);
 		for (const auto& [k, v] : call.members()) merged.set(k, v);
 		const MappedTool m = map_tool(merged);
-		const std::string rid = std::format("acp-perm-{}", id.dump());
+		// unique across the agent's runs (a restarted / switched / resumed session numbers its requests
+		// from scratch: an id an answered card already has would hide the new prompt)
+		const std::string rid = std::format("acp-perm-{}-{}", nonce_, id.dump());
 		asks_[rid] = Ask{ id, params["options"] };
 		bool can_always = false;
 		for (const Json& o : params["options"].items()) can_always = can_always || o["kind"].as_string() == "allow_always";
@@ -712,6 +762,17 @@ void Client::on_update(const Json& update, Out& out) {
 		const Json& cost = update["cost"];
 		if (cost.is_object() && (cost["currency"].as_string().empty() || cost["currency"].as_string() == "USD"))
 			cost_usd_ = cost["amount"].as_number(cost_usd_);
+		// the context window: what it holds and its size (ACP's context usage). Shown live (the
+		// session's context meter moves while it works); the result line keeps the last one
+		const int64_t used = static_cast<int64_t>(update["used"].as_number(-1.0));
+		const int64_t size = static_cast<int64_t>(update["size"].as_number(-1.0));
+		if (used >= 0 || size > 0) {
+			if (used >= 0) context_used_ = used;
+			if (size > 0) context_size_ = size;
+			live(Json::object({ { "type", "system" }, { "subtype", "context_usage" }, { "used", static_cast<double>(context_used_) },
+					 { "size", static_cast<double>(context_size_) } }),
+				out);
+		}
 		return;
 	}
 	// the agent named the session (ACP's session_info_update: {title, updatedAt})

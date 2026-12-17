@@ -13,6 +13,7 @@
 #include <ctime>
 #include "routines/routine_center.hpp"
 #include "engine/engine_switcher.hpp"
+#include "analytics/usage_window.hpp"
 #include "engine/engines_window.hpp"
 #include "account/account.hpp"
 #include "account/account_drawer.hpp"
@@ -63,6 +64,7 @@
 #include "terminal/terminal_panel.hpp"
 #include "workspace/explorer.hpp"
 #include "workspace/workspace.hpp"
+#include "workspace/workspaces_panel.hpp"
 #include "remote/remote_ui.hpp"
 
 #include <algorithm>
@@ -461,6 +463,15 @@ int EditorApp::run_automated(int frames) {
 						static_cast<long long>(v->resume_at()));
 				}
 			}
+			else if (command == "ctx-menu") { // the session in front: its context meter's menu (screenshots)
+				if (session::AgentView* v = sessions_->focus_view()) v->choose_context();
+			}
+			else if (command == "ctx-edit") { // the session in front: its Edit Context modal (tests, screenshots)
+				if (session::AgentView* v = sessions_->focus_view()) v->edit_context();
+			}
+			else if (command.starts_with("ctx-edit:")) { // ctx-edit:drop:<n> / note:<text> / rewind:<n> / apply / dump... (session/context_editor)
+				if (session::AgentView* v = sessions_->focus_view()) v->test_context_edit(std::string(command.substr(9)));
+			}
 			else if (command.starts_with("session:")) sessions_->focus_session(std::string(command.substr(8)), workspace_->current_root()); // a session of Claude Code's history, opened (benchmarks)
 			else if (command == "skillsheet") { // the focused session's first skill, in its sheet (tests, screenshots)
 				if (session::AgentView* v = sessions_->focus_view()) v->open_first_skill();
@@ -514,8 +525,10 @@ int EditorApp::run_automated(int frames) {
 				else hub_->open(t == "skills" ? Hub::Tab::Skills : t == "memory" ? Hub::Tab::Memory : t == "packs" ? Hub::Tab::Packs : t == "kiro" ? Hub::Tab::Kiro : t == "team" ? Hub::Tab::Team : Hub::Tab::Connectors);
 			}
 			else if (command.starts_with("account:")) account_->test(std::string(command.substr(8))); // account:password:<email>:<password>, account:dump
+			else if (command.starts_with("workspaces:")) workspaces_->test(std::string(command.substr(11))); // WORKSPACES: dump, rename:<name>, click:<n>, menu:<n>, new:<folder>, open:<folder>, add:<folder>, close:<n>
 			else if (command.starts_with("engine:")) sessions_->new_session(workspace_->current_root(), "maestro", std::string(command.substr(7))); // a session on that engine (tests)
 			else if (command.starts_with("engine-switch:")) engine_switcher_->test(std::string(command.substr(14))); // open, use:<id>, dump
+			else if (command.starts_with("usage:")) usage_->test(std::string(command.substr(6))); // AI: Token Usage: open, demo, range:<r>, scope:<s>, engine:<id>, feedback-demo, dump
 			else if (command.starts_with("engines:")) engines_->test(std::string(command.substr(8))); // engines:open[:id], tab:<id>, add:<name>=<cmd>, remove:<name>, mode:<m>, dump
 			else if (command.starts_with("hubsel:")) hub_->test_select(std::atoi(std::string(command.substr(7)).c_str()));
 			else if (command.starts_with("hubact:")) hub_->test_action(std::string(command.substr(7)));
@@ -696,6 +709,7 @@ int EditorApp::run(int argc, char** argv) {
 	workspace_ = std::make_unique<Workspace>(*this);
 	team_ = std::make_unique<Team>(*this); // before the explorer: its TEAM section
 	explorer_ = std::make_unique<Explorer>(*this);
+	workspaces_ = std::make_unique<WorkspacesPanel>(*this); // WORKSPACES: after the explorer (its section) and the sessions (their counts)
 	outline_ = std::make_unique<Outline>(*this);
 	find_ = std::make_unique<FindWidget>(*this);
 	global_search_ = std::make_unique<GlobalSearch>(*this);
@@ -734,6 +748,8 @@ int EditorApp::run(int argc, char** argv) {
 	modules_.push_back(engines_.get());
 	engine_switcher_ = std::make_unique<EngineSwitcher>(*this); // "AI: Switch Engine…" (Mod+Alt+E, the status bar's engine)
 	modules_.push_back(engine_switcher_.get());
+	usage_ = std::make_unique<UsageWindow>(*this); // "AI: Token Usage…" (src/analytics)
+	modules_.push_back(usage_.get());
 	modules_.push_back(agentmsg_.get()); // after flows: it starts queued tasks through them
 	crash_sheet_ = std::make_unique<CrashSheet>(*this); // the last crash's sheet, Help: Report a Problem…
 	modules_.push_back(crash_sheet_.get());
@@ -741,6 +757,7 @@ int EditorApp::run(int argc, char** argv) {
 	modules_.push_back(clone_sheet_.get());
 	assistant_ = std::make_unique<Assistant>(*this); // the Odin Assistant (the sparkle beside Settings)
 	modules_.push_back(assistant_.get());
+	modules_.push_back(workspaces_.get());
 	register_commands();
 	// every command run, in the crash reports' breadcrumbs (its id only)
 	CommandRegistry::set_observer([](std::string_view id) { log::breadcrumb("command", id); });
@@ -776,7 +793,9 @@ int EditorApp::run(int argc, char** argv) {
 		}
 	} else {
 		session_->restore(false);
-		sessions_->show_start_screen();
+		// WORKSPACES: the window reopens on the workspace it showed last (its tabs, its AI session tabs);
+		// none yet: the start screen
+		if (!workspaces_->restore()) sessions_->show_start_screen();
 	}
 	// `--target=<key>` (New Window with Target…): this window connects there and asks for a folder
 	for (const std::string& arg : args)

@@ -137,6 +137,12 @@ std::vector<SessionRecord> load_records(const fs::path& file) {
 			// a session cannot still be working after the editor was closed
 			if (r.status != Status::Stopped) r.status = Status::Stopped;
 			records.push_back(std::move(r));
+		} else if (f.size() >= 2 && f[0] == "past" && !records.empty()) {
+			records.back().past_ids.insert(f[1]);
+		} else if (f.size() >= 2 && f[0] == "ws" && !records.empty()) {
+			records.back().workspace = f[1];
+		} else if (f.size() >= 2 && f[0] == "dir" && !records.empty()) {
+			if (!f[1].empty()) records.back().add_dirs.push_back(f[1]);
 		} else if (f.size() >= 2 && f[0] == "reviewed" && !records.empty()) {
 			records.back().reviewed.insert(f[1]);
 		} else if (f.size() >= 4 && f[0] == "names" && !records.empty()) {
@@ -152,10 +158,24 @@ std::vector<SessionRecord> load_records(const fs::path& file) {
 	return records;
 }
 
+SessionRecord* record_of_engine_id(std::vector<SessionRecord>& records, const std::string& id) {
+	if (id.empty()) return nullptr;
+	for (SessionRecord& r : records)
+		if (r.claude_id == id) return &r;
+	for (SessionRecord& r : records)
+		if (r.past_ids.count(id) || r.key == "h-" + id) return &r;
+	return nullptr;
+}
+
+void retire_engine_id(SessionRecord& record) {
+	if (!record.claude_id.empty()) record.past_ids.insert(record.claude_id);
+	record.claude_id.clear();
+}
+
 void save_records(const fs::path& file, const std::vector<SessionRecord>& records) {
 	std::string out = "# Odin - AI sessions, every engine (generated)\n";
 	for (const auto& r : records) {
-		if (r.history && r.reviewed.empty() && r.custom_title.empty()) continue; // found on disk: nothing of ours to keep
+		if (r.history && r.reviewed.empty() && r.custom_title.empty() && r.workspace.empty()) continue; // found on disk: nothing of ours to keep
 		out += std::format("session\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", escape(r.key), escape(r.repo), escape(r.claude_id),
 			escape(r.base_rev), status_key(r.status), r.started, r.updated, escape(r.title), escape(r.message), escape(r.transcript),
 			escape(r.cwd), escape(r.model), escape(r.mode), escape(r.agent));
@@ -165,6 +185,9 @@ void save_records(const fs::path& file, const std::vector<SessionRecord>& record
 		if (!r.custom_title.empty() || !r.auto_title.empty() || !r.prompt.empty())
 			out += std::format("names\t{}\t{}\t{}\t{}\n", escape(r.custom_title), escape(r.auto_title), escape(r.prompt), escape(r.claude_seen));
 		for (const auto& path : r.reviewed) out += "reviewed\t" + escape(path) + "\n";
+		for (const auto& id : r.past_ids) out += "past\t" + escape(id) + "\n";
+		for (const auto& dir : r.add_dirs) out += "dir\t" + escape(dir) + "\n";
+		if (!r.workspace.empty()) out += "ws\t" + escape(r.workspace) + "\n";
 	}
 	// a first run: the folder does not exist yet
 	std::error_code error;

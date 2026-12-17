@@ -411,7 +411,10 @@ team::PersonaPlan Team::persona_plan(const team::Teammate& t, const std::string&
 	team::PersonaPlan plan = team::plan_persona(t, id, native_agents(id), prompt, published);
 	// its skills there go with its definition (a delegation's handoff then leaves them out: flow_center's host)
 	if (plan.kind == team::PersonaPlan::Kind::Carried && !t.orchestrator) {
-		if (const std::string skills = skills_handoff(t, id); !skills.empty()) plan.carried += "\n" + skills;
+		if (const std::string skills = skills_handoff(t, id); !skills.empty()) {
+			plan.carried += "\n" + skills;
+			plan.skills_chars = skills.size() + 1;
+		}
 	}
 	return plan;
 }

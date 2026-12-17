@@ -161,6 +161,7 @@ std::optional<WorkspaceFile> WorkspaceFile::parse(std::string_view text, const f
 		out.names.push_back(f.is_object() ? f["name"].as_string() : std::string());
 	}
 	if (out.folders.empty()) return std::nullopt;
+	out.name = (*json)["name"].as_string();
 	return out;
 }
 
@@ -185,7 +186,10 @@ std::string WorkspaceFile::to_text(const fs::path& base) const {
 		if (i < names.size() && !names[i].empty()) entry.set("name", names[i]);
 		folders_json.push(std::move(entry));
 	}
-	return Json::object({ { "folders", folders_json } }).dump() + "\n";
+	Json out = Json::object();
+	if (!name.empty()) out.set("name", name);
+	out.set("folders", std::move(folders_json));
+	return out.dump() + "\n";
 }
 
 bool WorkspaceFile::save(const fs::path& file) const { return files::write(file, to_text(file.parent_path())); }

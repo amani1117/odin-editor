@@ -4,6 +4,7 @@
 // the session index), and the names kept in sessions.tsv across a restart (old files too).
 #include "session/session_model.hpp"
 #include "session/session_index.hpp"
+#include "session/agent_protocol.hpp"
 #include "core/files.hpp"
 
 #include <cstdio>
@@ -171,6 +172,35 @@ void test_index_titles(const fs::path& dir) {
 	CHECK(cached.size() == 1 && cached[0].custom_title == "List speed-up" && cached[0].ai_title == "Faster list");
 }
 
+// a session of a workspace of several folders: its other folders kept with it ("dir" lines) and given
+// to Claude Code (one --add-dir each)
+void test_workspace_dirs(const fs::path& dir) {
+	const fs::path file = dir / "sessions_dirs.tsv";
+	std::vector<SessionRecord> records(2);
+	records[0].key = "200-1";
+	records[0].repo = "/work/api";
+	records[0].cwd = "/work/api";
+	records[0].add_dirs = { "/work/web", "/work/docs with space" };
+	records[1].key = "200-2";
+	records[1].repo = "/work/api";
+	save_records(file, records);
+	const auto loaded = load_records(file);
+	CHECK(loaded.size() == 2);
+	if (loaded.size() == 2) {
+		CHECK(loaded[0].add_dirs == records[0].add_dirs);
+		CHECK(loaded[1].add_dirs.empty());
+	}
+	const auto argv = ed::session::agent_argv("", "", "default", "", "", { "/work/web", "", "/work/docs" });
+	std::vector<std::string> dirs;
+	for (size_t i = 0; i + 1 < argv.size(); ++i)
+		if (argv[i] == "--add-dir") dirs.push_back(argv[i + 1]);
+	CHECK((dirs == std::vector<std::string>{ "/work/web", "/work/docs" }));
+	const auto plain = ed::session::agent_argv("", "", "default");
+	bool any = false;
+	for (const std::string& a : plain) any = any || a == "--add-dir";
+	CHECK(!any);
+}
+
 void test_persistence(const fs::path& dir) {
 	const fs::path file = dir / "sessions.tsv";
 	std::vector<SessionRecord> records(3);
@@ -262,7 +292,33 @@ static void test_resume_ref() {
 	CHECK(!parse_resume_ref("   ", profiles));
 }
 
+// a session that went on to another engine session keeps the old ids: never a second row
+static void test_past_ids() {
+	using namespace ed::session;
+	std::vector<SessionRecord> records(1);
+	records[0].key = "h-old";
+	records[0].claude_id = "old";
+	retire_engine_id(records[0]);
+	CHECK(records[0].claude_id.empty() && records[0].past_ids.count("old"));
+	records[0].claude_id = "new";
+	CHECK(record_of_engine_id(records, "new") == &records[0]);
+	CHECK(record_of_engine_id(records, "old") == &records[0]);
+	CHECK(record_of_engine_id(records, "other") == nullptr);
+	records[0].past_ids.clear();
+	CHECK(record_of_engine_id(records, "old") == &records[0]); // the key it was made with
+	// saved and read back
+	const ed::fs::path file = ed::fs::temp_directory_path() / "odin-past-ids.tsv";
+	records[0].past_ids = { "a1", "b2" };
+	records[0].custom_title = "kept";
+	save_records(file, records);
+	const std::vector<SessionRecord> back = load_records(file);
+	CHECK(back.size() == 1 && back[0].past_ids.size() == 2 && back[0].past_ids.count("a1"));
+	std::error_code ec;
+	ed::fs::remove(file, ec);
+}
+
 int main() {
+	test_past_ids();
 	const fs::path dir = fs::temp_directory_path() / "editor_session_names_test";
 	std::error_code error;
 	fs::remove_all(dir, error);
@@ -278,6 +334,7 @@ int main() {
 	test_transcript_titles();
 	test_index_titles(dir);
 	test_persistence(dir);
+	test_workspace_dirs(dir);
 	test_head_branch(dir);
 	fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

@@ -5,9 +5,11 @@
 
 #include "session/agent_protocol.hpp"
 #include "session/usage_limit.hpp"
+#include "session/usage_log.hpp"
 #include "core/process.hpp"
 #include "engine/engine.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -52,6 +54,9 @@ public:
 	void set_mcp_config(std::string config) { mcp_config_ = std::move(config); }
 	// tools this session must not have ("mcp__server": all of a server's)
 	void set_disallowed_tools(std::vector<std::string> tools) { disallowed_tools_ = std::move(tools); }
+	// the workspace's other folders it may work in too (engine::StartParams::add_dirs)
+	void set_add_dirs(std::vector<std::string> dirs) { add_dirs_ = std::move(dirs); }
+	const std::vector<std::string>& add_dirs() const { return add_dirs_; }
 
 	const std::string& model() const { return model_; }
 	const std::string& permission_mode() const { return mode_; }
@@ -66,10 +71,12 @@ public:
 	const std::string& agent() const { return agent_; }
 	// its bot's persona on this engine (team/persona.hpp): one of the engine's own agents it runs as, or
 	// the bot's definition carried before its first prompt (a new session only); label: "persona: agy/revisor"
-	void set_persona(std::string native_agent, std::string carried, std::string label) {
+	// skills_chars: how much of `carried` is the bot's skills (the usage log counts them apart)
+	void set_persona(std::string native_agent, std::string carried, std::string label, size_t skills_chars = 0) {
 		native_agent_ = std::move(native_agent);
 		carried_ = std::move(carried);
 		persona_label_ = std::move(label);
+		carried_skills_ = std::min(skills_chars, carried_.size());
 	}
 	const std::string& persona_label() const { return persona_label_; }
 
@@ -78,6 +85,25 @@ public:
 	// conversation so far, as text) before it, never shown. The model and mode were the old engine's:
 	// cleared. The persona is set again by the caller (set_persona), it depends on the engine.
 	void switch_engine(const std::string& engine, std::string handoff);
+	// The same engine starts over with a fresh context (the context meter's "Continue fresh", for an
+	// engine that cannot compact): a new session of it, `handoff` before the next message. The
+	// model, mode and persona stay.
+	void restart_fresh(std::string handoff);
+
+	// ---- the context window and the usage log (session/usage_log) ----
+	// how full the context is: the engine's numbers; size_estimated when the size is the
+	// engine/context_window table's (the engine did not say it)
+	struct ContextView {
+		int64_t used = 0, size = 0;
+		bool size_estimated = false;
+		int compactions = 0;
+	};
+	ContextView context() const;
+	// what Odin added to the prompts of the turn at work / the last one (characters)
+	const Injected& injected() const { return turn_injected_; }
+	// the usage log's title and origin of a session (the app sets it: Sessions knows them)
+	using UsageDescriber = std::function<void(const AgentSession& session, std::string& title, std::string& origin)>;
+	static void set_usage_describer(UsageDescriber describer);
 	// starts the process (resuming the session when it has an id); true when it runs
 	bool start();
 	// starts the process when needed (resuming the session), then sends the turn
@@ -187,9 +213,18 @@ private:
 	std::string resume_id_, model_, mode_, agents_file_, agent_;
 	std::string native_agent_, carried_, persona_label_;
 	bool carried_sent_ = false;
+	size_t carried_skills_ = 0;
+	bool system_counted_ = false;  // Claude Code's system prompt counted once per process
+	Injected turn_injected_;        // this turn's (reset by the first send after a turn ended)
+	bool injected_open_ = false;    // turn_injected_ belongs to a turn still at work
+	int compactions_logged_ = 0;
+	void log_turn();
+	void log_compactions();
+	UsageMeta usage_meta() const;
 	std::string handoff_; // switch_engine: before the next first message
 	std::string system_prompt_, mcp_config_;
 	std::vector<std::string> disallowed_tools_;
+	std::vector<std::string> add_dirs_;
 	bool prompt_sent_ = false; // an engine without a system prompt got it with the first message
 	std::vector<ModelChoice> models_;
 	std::unique_ptr<engine::EngineSession> backend_;

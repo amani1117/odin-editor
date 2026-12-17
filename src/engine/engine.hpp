@@ -137,6 +137,9 @@ struct StartParams {
 	std::string mcp_config;
 	// tools the session must not have (Claude Code: --disallowedTools; "mcp__server" = all of a server's)
 	std::vector<std::string> disallowed_tools;
+	// the workspace's other folders (absolute, '/' separators): the session runs in `cwd` and may read
+	// and edit these too (Claude Code: --add-dir; ACP: additionalDirectories, else told in its first turn)
+	std::vector<std::string> add_dirs;
 };
 
 class EngineSession {

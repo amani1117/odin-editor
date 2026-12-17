@@ -19,8 +19,11 @@ public:
 
 	// the tabs of one workspace (config/workspaces/<hash>.txt): saved when it is
 	// left, reopened when it is opened again
+	// (WORKSPACES: under the workspace's id, Workspace::tabs_key). `layout`: the explorer's sections
+	// and visibility saved with them come back too (a switch between workspaces keeps the window's).
 	void save_tabs(const fs::path& folder);
-	bool restore_tabs(const fs::path& folder);
+	bool restore_tabs(const fs::path& folder, bool layout = true);
+	bool has_tabs(const fs::path& folder) const;
 	bool restoring() const { return restoring_; }
 
 private:

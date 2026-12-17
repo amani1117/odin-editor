@@ -105,6 +105,7 @@ bool AcpEngineSession::start(const StartParams& params) {
 	im.cwd = params.cwd;
 	im.client = acp::Client{};
 	const fs::path root = params.cwd;
+	const std::vector<std::string> extra_roots = params.add_dirs;
 	im.client.read_file = [](const std::string& path) -> std::optional<std::string> {
 		std::error_code ec;
 		const auto size = fs::file_size(fs::path(path), ec);
@@ -113,12 +114,18 @@ bool AcpEngineSession::start(const StartParams& params) {
 		if (!files::read(fs::path(path), text)) return std::nullopt;
 		return text;
 	};
-	im.client.write_file = [root](const std::string& path, const std::string& text) {
-		// only inside the session's folder
+	im.client.write_file = [root, extra_roots](const std::string& path, const std::string& text) {
+		// only inside the session's folder (or the workspace's other folders)
 		std::error_code ec;
-		const std::string base = files::generic(fs::weakly_canonical(root, ec));
 		const std::string target = files::generic(fs::weakly_canonical(fs::path(path), ec));
-		if (base.empty() || !(target == base || target.starts_with(base + "/"))) return false;
+		auto inside = [&](const fs::path& folder) {
+			std::error_code e;
+			const std::string base = files::generic(fs::weakly_canonical(folder, e));
+			return !base.empty() && (target == base || target.starts_with(base + "/"));
+		};
+		bool allowed = inside(root);
+		for (const std::string& extra : extra_roots) allowed = allowed || inside(fs::path(extra));
+		if (!allowed) return false;
 		fs::create_directories(fs::path(path).parent_path(), ec);
 		return files::write(fs::path(path), text);
 	};
@@ -238,6 +245,7 @@ bool AcpEngineSession::start(const StartParams& params) {
 		}
 	}
 	options.client_fs = im.profile.client_fs && !at.host; // a remote agent reads its files itself
+	if (!at.host) options.additional_directories = params.add_dirs; // (a remote session: its host's folders, not these)
 	options.mcp_servers = Json::array({ Json::object({ { "name", "odin" }, { "command", Json(mcp_command) },
 		{ "args", Json::array({ "--mcp" }) }, { "env", std::move(mcp_env) } }) });
 	acp::Out out;
