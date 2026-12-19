@@ -89,6 +89,9 @@ bool AgentSession::start() {
 		if (const auto a = alive.lock(); a && *a) on_events(std::move(events));
 	};
 	system_counted_ = false; // Claude Code gets the system prompt again with this process
+	// a new session of the engine (not a resume): its first message carries what goes before it, even when
+	// the engine has named the session by then (an ACP agent's session/new answers before the first send)
+	starts_fresh_ = session_id().empty();
 	if (!backend_->start(params())) {
 		backend_.reset();
 		const engine::Engine& eng = engine::Registry::get().engine(engine_id_);
@@ -334,7 +337,7 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 	// an engine that takes no system prompt of ours (an ACP agent): it goes before the first message, and
 	// so does the bot's definition carried to it (its persona, team/persona.hpp)
 	std::string first;
-	const bool fresh = session_id().empty();
+	const bool fresh = std::exchange(starts_fresh_, false) || session_id().empty();
 	// what Odin adds of its own, counted for the usage log (a turn's sends add up: queued messages)
 	if (!injected_open_) turn_injected_ = {};
 	injected_open_ = true;
@@ -529,7 +532,10 @@ void AgentSession::answer(size_t index, Block::Answer answer) {
 			backend_->answer_permission(b.request_id, false, false, b.input_json, {},
 				"The user skipped the question. Go on with your best judgement; you can ask again later if it still matters.");
 	} else {
-		if (backend_) backend_->answer_permission(b.request_id, allow, answer == Block::Answer::AlwaysAllowed, b.input_json, b.suggestions_json, {});
+		// the search scope's denial (session/approvals): the agent is told why, so it stays inside
+		std::string why;
+		if (!allow && b.result.starts_with("outside the workspace's search scope")) why = "Denied by Odin: " + b.result + ".";
+		if (backend_) backend_->answer_permission(b.request_id, allow, answer == Block::Answer::AlwaysAllowed, b.input_json, b.suggestions_json, why);
 	}
 	conversation_.activity().permission_answered();
 	// still waiting on another one? (a background agent's answer, between turns: idle again)

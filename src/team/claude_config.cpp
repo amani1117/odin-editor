@@ -293,6 +293,11 @@ std::string maestro_section(const std::vector<Teammate>& roster, const std::vect
 		out += names + "\n";
 	}
 	out += delegation_section(roster, prefix, on);
+	out += "\n## The workspace\nWhen the user narrowed the workspace with Odin's search scope, your instructions have a \"Workspace\" "
+		   "section: its in-scope folders (one line each) and the ones out of scope. Use it to plan and delegate: give each bot the folder "
+		   "its part lives in (`delegate` with worktree = that folder, or say it in the task) and never send work into an excluded "
+		   "folder. To find code, use Odin's `search` (text / regex, file:line results) and `find_files` (file names) MCP tools: they "
+		   "search only what is in scope.\n";
 	if (claude)
 		out += "\nThe user's CLAUDE.md files, permissions and output style are Claude Code's own settings, already in effect: follow them; "
 			   "they are not repeated here.\n";

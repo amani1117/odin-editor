@@ -15,6 +15,7 @@
 #pragma once
 
 #include "app/module.hpp"
+#include "core/json.hpp"
 #include "session/agent_view.hpp"
 #include "session/approvals.hpp"
 #include "session/build_center.hpp"
@@ -24,11 +25,15 @@
 #include "session/folder_picker.hpp"
 #include "session/resume_picker.hpp"
 #include "core/raven.hpp"
+#include "workspace/search_scope.hpp"
 #include "workspace/workspace_list.hpp"
+#include "workspace/workspace_roots.hpp"
 
 #include <Raven.h>
 
 #include <deque>
+#include <functional>
+#include <optional>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -341,7 +346,48 @@ public:
 	// any engine's session by its id (a background run's: the inbox's "Open session"); engine as a
 	// record writes it ("" Claude Code)
 	void resume_session(const std::string& id, const std::string& engine, const std::string& cwd, const std::string& title);
+
+	// ---- the search scope as a session's reach (workspace/scope_reach, session/session_scope.cpp) ----
+	// The search scope of the workspace a session belongs to, when its folder is in that workspace (not a
+	// remote one, not a worktree elsewhere): its roots, rules and top folders (the active workspace's
+	// index has them; another workspace's are read on a worker, empty until then)
+	struct ScopeOf {
+		WorkspaceRoots roots;
+		scope::SearchScope scope;
+		std::vector<std::string> top_folders; // index paths
+		std::string workspace_key;            // its scope file's key
+		bool active = false;                  // the workspace shown now
+	};
+	std::optional<ScopeOf> scope_of(const std::string& key) const;
+	// The reason Odin's approver denies a tool call of session `key` that reaches outside the scope
+	// ([ai] enforce_scope), nullopt: let it through
+	std::optional<std::string> scope_denial(const std::string& key, const std::string& tool, const Json& input, const fs::path& cwd) const;
+	// The files of the index of a session's workspace that are in scope (the MCP tools search / find_files):
+	// absolute, with their index paths; `done` on the UI thread (a workspace not shown: scanned on a worker)
+	struct IndexedFile {
+		std::string index_path;
+		fs::path absolute;
+	};
+	void scope_files(const std::string& key, const fs::path& cwd, std::function<void(std::vector<IndexedFile>, WorkspaceRoots)> done);
+	// the workspace map of a session's first-turn instructions ("" no scope)
+	std::string workspace_map_of(const std::string& key);
+	// a session's extra folders and workspace map again (resumed, engine switched, restarted fresh, the
+	// scope changed): its folder stays
+	void apply_scope(const std::string& key);
+
 private:
+	// a session's folder (`can_move`: one not started yet) and extra folders from the scope; no scope: unchanged
+	void apply_reach(session::SessionRecord& record, bool can_move);
+	std::optional<ScopeOf> scope_of_record(const session::SessionRecord& record) const;
+	// the map's lines about folders (README, package...) and the top folders of workspaces not shown,
+	// read on a worker: "" none known
+	std::map<std::string, std::string> folder_about_;
+	std::map<std::string, std::vector<std::string>> other_tops_; // workspace key -> its top folders
+	std::set<std::string> about_pending_;
+	void read_scope_details(const ScopeOf& of, std::vector<std::string> folders);
+	// the shown workspace's scope: its folders' lines read ahead (a session started at once has them)
+	void warm_scope_details();
+
 	session::AgentView* open_view(session::SessionRecord& record, bool start, bool shown = true);
 	void close_view(const std::string& key);
 	void toggle();

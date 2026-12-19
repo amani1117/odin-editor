@@ -49,6 +49,18 @@ std::optional<AgentSession::AutoAnswer> decide_session_prompt(
 	if (is_assistant && assistant::auto_allowed(b.tool_name))
 		return AgentSession::AutoAnswer{ Block::Answer::Allowed,
 			assistant::asks_itself(b.tool_name) ? "Odin Assistant: it asks you with the diff below" : "Odin Assistant: reads / shows only" };
+	// the workspace's search scope ([ai] enforce_scope): a file tool reaching into an excluded folder is denied,
+	// whatever the rules and the bypass mode say (tools an engine runs without asking never get here: the
+	// session's folders and its workspace map are what keeps those inside, workspace/scope_reach)
+	if (!is_assistant) {
+		const Json input = Json::parse(b.input_json).value_or(Json::object());
+		if (std::optional<std::string> why = app.sessions().scope_denial(session.key(), b.tool_name, input, session.cwd()))
+			return AgentSession::AutoAnswer{ Block::Answer::Denied, std::move(*why) };
+		// Odin's own index search reads only what is in scope
+		const std::string odin = assistant::odin_tool(b.tool_name);
+		if (odin == "search" || odin == "find_files")
+			return AgentSession::AutoAnswer{ Block::Answer::Allowed, "Odin's index search: reads the workspace's in-scope files only" };
+	}
 	if (drafts.count(session.key()) && edits_files(b.tool_name))
 		return AgentSession::AutoAnswer{ Block::Answer::Denied, "the routine's draft mode (it proposes, the user applies)" };
 	ApprovalAsk ask;

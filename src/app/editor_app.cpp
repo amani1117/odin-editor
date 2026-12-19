@@ -526,6 +526,47 @@ int EditorApp::run_automated(int frames) {
 			}
 			else if (command.starts_with("account:")) account_->test(std::string(command.substr(8))); // account:password:<email>:<password>, account:dump
 			else if (command.starts_with("workspaces:")) workspaces_->test(std::string(command.substr(11))); // WORKSPACES: dump, rename:<name>, click:<n>, menu:<n>, new:<folder>, open:<folder>, add:<folder>, close:<n>
+			else if (command.starts_with("scope:")) { // the search scope (tests): scope:only:a+b, scope:exclude:a+b, scope:reset, scope:dump, scope:deny:<tool>:<path>
+				const std::string arg(command.substr(6));
+				auto list = [](std::string_view text) {
+					std::vector<std::string> out;
+					while (!text.empty()) {
+						const size_t plus = text.find('+');
+						if (std::string item(text.substr(0, plus)); !item.empty()) out.push_back(std::move(item));
+						text = plus == std::string_view::npos ? std::string_view() : text.substr(plus + 1);
+					}
+					return out;
+				};
+				scope::SearchScope next = workspace_->search_scope();
+				if (arg.starts_with("only:")) {
+					next.only(list(std::string_view(arg).substr(5)));
+					workspace_->set_search_scope(next);
+				} else if (arg.starts_with("exclude:")) {
+					next.exclude(list(std::string_view(arg).substr(8)));
+					workspace_->set_search_scope(next);
+				} else if (arg == "reset") {
+					next.reset();
+					workspace_->set_search_scope(next);
+				} else if (arg.starts_with("deny:")) {
+					const std::string rest = arg.substr(5);
+					const size_t colon = rest.find(':');
+					const std::string key = sessions_->front_session();
+					const std::string tool = rest.substr(0, colon), path = colon == std::string::npos ? std::string() : rest.substr(colon + 1);
+					const char* field = tool == "Grep" || tool == "Glob" || tool == "LS" ? "path" : "file_path";
+					session::AgentView* v = sessions_->session_view(key);
+					const auto why = sessions_->scope_denial(key, tool, Json::object({ { field, path } }), v ? v->session().cwd() : workspace_->current_root());
+					std::fprintf(stderr, "scope:deny %s %s -> %s\n", tool.c_str(), path.c_str(), why ? why->c_str() : "allowed");
+				} else if (arg == "dump") {
+					const std::string key = sessions_->front_session();
+					session::AgentView* v = sessions_->session_view(key);
+					std::fprintf(stderr, "scope:dump rules=%s", workspace_->search_scope().to_json().c_str());
+					if (v) {
+						std::fprintf(stderr, "scope:dump cwd=%s\n", files::generic(v->session().cwd()).c_str());
+						for (const std::string& d : v->session().add_dirs()) std::fprintf(stderr, "scope:dump add_dir=%s\n", d.c_str());
+						std::fprintf(stderr, "scope:dump map<<\n%s>>\n", sessions_->workspace_map_of(key).c_str());
+					}
+				}
+			}
 			else if (command.starts_with("engine:")) sessions_->new_session(workspace_->current_root(), "maestro", std::string(command.substr(7))); // a session on that engine (tests)
 			else if (command.starts_with("engine-switch:")) engine_switcher_->test(std::string(command.substr(14))); // open, use:<id>, dump
 			else if (command.starts_with("usage:")) usage_->test(std::string(command.substr(6))); // AI: Token Usage: open, demo, range:<r>, scope:<s>, engine:<id>, feedback-demo, dump

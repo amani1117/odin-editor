@@ -496,7 +496,7 @@ std::string adaptive_maestro_prompt(const Teammate& maestro, std::string_view ro
 			on.session_name, source);
 	out += std::format(
 		"\nThe editor shows the user what you and the agents do. Its MCP tools (server \"odin\") are there when they "
-		"help and the {} does not say otherwise: editor_state, open_file, show_diff, mark_for_review, set_status, "
+		"help and the {} does not say otherwise: search / find_files (the workspace's code, in the user's search scope), editor_state, open_file, show_diff, mark_for_review, set_status, "
 		"add_place, run_targets / run_logs / run_start / run_stop / run_restart, docker_containers, pipeline_status / job_log, mr_list / mr_detail / mr_threads (read-only), remember; delegate / run_flow to hand work to a bot on another engine or model "
 		"(the roster below says which run where).\n"
 		"When you create or start working in a git worktree or another repository outside the session folder, call the "

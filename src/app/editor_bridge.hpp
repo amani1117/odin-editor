@@ -48,6 +48,8 @@ private:
 	Json run_targets();
 	// the Odin Assistant's tools (src/assistant): the search scope, the palette's commands, git's and the app's views
 	Json search_scope_get();
+	// search / find_files: the index of the calling session's workspace, in scope (features/index_search)
+	void index_tool(const std::string& method, const Json& params, ipc::Server::Reply reply);
 	Json search_scope_set(const Json& params);
 	Json editor_commands(const Json& params);
 	void run_editor_command(const Json& params, ipc::Server::Reply reply);

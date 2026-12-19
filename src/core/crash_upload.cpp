@@ -179,10 +179,17 @@ const char* backend() {
 #endif
 }
 
+// ODIN_NO_CRASH_UPLOAD=1: nothing leaves this process (CI and test runs of a build with a DSN: their
+// deliberate crashes are not the users')
+static bool upload_blocked() {
+	const char* v = std::getenv("ODIN_NO_CRASH_UPLOAD");
+	return v && *v && std::string_view(v) != "0";
+}
+
 bool start(const char* kind) {
 	if (!available()) return false;
 	g_kind = kind ? kind : "editor";
-	if (!privacy::load().send_crash_reports) return false;
+	if (upload_blocked() || !privacy::load().send_crash_reports) return false;
 	std::lock_guard lock(g_mutex);
 	return init_locked();
 }
@@ -196,13 +203,17 @@ void stop() {
 
 void consent_changed(bool on) {
 	std::lock_guard lock(g_mutex);
-	if (on) init_locked();
+	if (on && !upload_blocked()) init_locked();
 	else close_locked();
 }
 
 bool send_report(const fs::path& report, std::string& error) {
 	if (!available()) {
 		error = "this build of Odin has no crash-report server";
+		return false;
+	}
+	if (upload_blocked()) {
+		error = "crash reports are not sent from this run (ODIN_NO_CRASH_UPLOAD)";
 		return false;
 	}
 	const std::string text = scrub::all(crash::read_report(report));

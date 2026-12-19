@@ -223,6 +223,7 @@ private:
 	UsageMeta usage_meta() const;
 	std::string handoff_; // switch_engine: before the next first message
 	std::string system_prompt_, mcp_config_;
+	bool starts_fresh_ = false; // the process began a new session: its first send is a fresh one
 	std::vector<std::string> disallowed_tools_;
 	std::vector<std::string> add_dirs_;
 	bool prompt_sent_ = false; // an engine without a system prompt got it with the first message

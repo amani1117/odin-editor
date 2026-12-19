@@ -87,11 +87,11 @@ void test_mcp_protocol() {
 	// tools/list: the tools, each with an object input schema
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"));
 	const Json tools = r["result"]["tools"]; // a copy: r is reassigned below
-	CHECK(tools.size() == 55); // 29 + delegate, delegation_status, delegation_result, delegation_cancel, run_flow (src/flow) + message_agent, reply, inbox_agent, queue_task, queue_status (src/agentmsg) + search_scope_get, search_scope_set, editor_commands, run_editor_command, open_git, open_view, open_workspace + team_list, engines_list, teammate_set, teammate_create, workflow_get, workflow_set (the app: src/assistant) + engine_setup_get, engine_mcp_add, engine_mcp_remove (src/engine/engine_setup)
+	CHECK(tools.size() == 57); // 29 + search, find_files (features/index_search) + delegate, delegation_status, delegation_result, delegation_cancel, run_flow (src/flow) + message_agent, reply, inbox_agent, queue_task, queue_status (src/agentmsg) + search_scope_get, search_scope_set, editor_commands, run_editor_command, open_git, open_view, open_workspace + team_list, engines_list, teammate_set, teammate_create, workflow_get, workflow_set (the app: src/assistant) + engine_setup_get, engine_mcp_add, engine_mcp_remove (src/engine/engine_setup)
 	// the tool list is pinned with the plugin's version: a tool added or removed -> raise
 	// kPluginVersion too (an installed plugin is then updated quietly at startup, so the terminal's
 	// Claude and the sessions get the new list) and the count above
-	CHECK(std::string(ed::panels::kPluginVersion) == "2.3.0");
+	CHECK(std::string(ed::panels::kPluginVersion) == "2.4.0");
 	std::vector<std::string> names;
 	for (const Json& t : tools.items()) {
 		names.push_back(t["name"].as_string());
@@ -179,6 +179,17 @@ void test_mcp_protocol() {
 		r = parse(server.handle(line));
 		CHECK(editor.last_method == n && !r["result"]["isError"].as_bool());
 	}
+
+	// search / find_files (features/index_search): read-only, forwarded with the query and the session
+	for (const Json& t : tools.items()) {
+		if (t["name"].as_string() == "search" || t["name"].as_string() == "find_files")
+			CHECK(t["annotations"]["readOnlyHint"].as_bool() && t["inputSchema"]["required"][0].as_string() == "query");
+	}
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":54,"method":"tools/call","params":{"name":"search","arguments":{"query":"func Hello","glob":"*.go","context":2}}})"));
+	CHECK(editor.last_method == "search" && editor.last_params["query"].as_string() == "func Hello" && editor.last_params["glob"].as_string() == "*.go");
+	CHECK(editor.last_params["session"].as_string() == "s-1" && !r["result"]["isError"].as_bool());
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":55,"method":"tools/call","params":{"name":"find_files","arguments":{"query":"usrctl"}}})"));
+	CHECK(editor.last_method == "find_files" && editor.last_params["query"].as_string() == "usrctl");
 
 	// tools/call: forwarded with the session and the folder
 	r = parse(server.handle(

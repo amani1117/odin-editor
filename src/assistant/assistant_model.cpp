@@ -166,7 +166,7 @@ ToolCheck check_tools(const std::vector<ServerReport>& servers, bool reported) {
 bool auto_allowed(std::string_view tool_name) {
 	// team_list / engines_list / workflow_get read; teammate_set / teammate_create / workflow_set ask the user
 	// themselves (a card in the drawer with the diff: one approval, not two)
-	static constexpr std::array<std::string_view, 26> kAllowed = { "editor_state", "editor_commands", "search_scope_get", "open_file",
+	static constexpr std::array<std::string_view, 28> kAllowed = { "search", "find_files", "editor_state", "editor_commands", "search_scope_get", "open_file",
 		"open_view", "open_git", "open_workspace", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail",
 		"mr_threads", "delegation_status", "queue_status", "team_list", "engines_list", "workflow_get", "teammate_set", "teammate_create", "workflow_set",
 		"engine_setup_get", "engine_mcp_add", "engine_mcp_remove" };

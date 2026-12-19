@@ -832,6 +832,52 @@ AI sessions change it too, through Odin's MCP tools: `search_scope_get` and `sea
 or a word that matches every folder whose name holds it, accents and case ignored
 (`"apuracao"` matches `apuracao-api` and `Apuração`).
 
+### The scope is the agents' reach too
+
+A scope narrower than everything also bounds the AI sessions of that workspace, on every engine
+(`src/workspace/scope_reach.*`, `src/session/session_scope.cpp`):
+
+1. **Where a session runs.** A new session runs in the first in-scope top folder — the folder
+   chosen when it is one of them (or inside one), else the one holding the current file — and
+   gets the other in-scope top folders as extra folders (Claude Code `--add-dir`; ACP
+   `additionalDirectories`, else the first turn names them). Excluded folders are never passed.
+   With `~/dev` as the root and `repoA`, `repoB`, `repoC` in scope: cwd `~/dev/repoA`, extra
+   folders `repoB`, `repoC`. The "top in-scope folders": each root in scope, else the included
+   folders whose parents are out (an include inside an excluded parent counts; nested includes
+   collapse into the outermost). A resumed session keeps its folder (moving it would break the
+   resume): only its extra folders, its map and the approver follow the scope; so does a session
+   continued on another engine or restarted fresh. A session working elsewhere (a worktree outside
+   the roots) is not touched. No scope: everything as before.
+2. **The workspace map.** The first-turn instructions (Claude Code: `--append-system-prompt`;
+   ACP engines: the first turn's `<instructions>`) get a short `## Workspace` section: each
+   in-scope folder (absolute path + one line from its README's first heading / sentence, else its
+   package.json / Cargo.toml / go.mod / pyproject.toml / pom.xml name; at most 40, "+N more"),
+   the excluded ones summed up ("Out of scope, do not search or read (in ~/dev): repoD, repoE
+   (2 folders)") and a line to prefer Odin's `search` / `find_files`. The lines are read on a
+   worker when the scope is set and cached. It counts as "instructions" in the usage log's
+   injected tokens. Maestro's prompt says to use it to delegate each part to the right folder
+   (`delegate` with `worktree`) and never into an excluded one.
+3. **Enforcement** (Settings › AI › **Keep agents inside the search scope**, `[ai] enforce_scope`,
+   on by default). Odin's approver denies a `Read`, `Grep`, `Glob`, `LS`, `Edit`, `Write`,
+   `MultiEdit`, `NotebookEdit` (and the ACP tools mapped onto these names: read, search, edit,
+   delete, move) whose path — `file_path`, `path`, an absolute `Glob` pattern; relative ones
+   against the session's folder; symbolic links resolved — is in an excluded folder: "outside the
+   workspace's search scope (<folder>); change it in the Explorer" (Claude Code is told that
+   reason). `Grep` / `Glob` on the parent of the included folders (the root) are denied too;
+   listing or reading it is not. `Grep` / `Glob` without a path (the session's folder) and `Bash`
+   are never denied. This applies before the approval rules and in bypass mode, to every prompt
+   that reaches Odin; tools an engine runs WITHOUT asking (its own bypass / auto-approve, its
+   allow lists) never reach the approver, so for those only 1 and 2 keep the agent inside.
+4. **Odin's MCP tools `search` and `find_files`** (`src/features/index_search.*`), offered to
+   every session (Claude Code through the plugin / `--mcp-config`, ACP engines through
+   `mcpServers`) and auto-approved (they read only in-scope files). `search {query, regex?,
+   case_sensitive?, path?, glob?, max_results? (50), context? (1)}` greps the workspace's INDEX —
+   what Search in Files searches: in scope, without `.git`, `node_modules`, build folders — and
+   answers `path:line: text` lines (context `path-line- text`, `--` between groups), paths
+   relative to the session's folder, capped at ~8k tokens with "N more matches, narrow the query".
+   `find_files {query, path?, max_results? (30)}` is quick open's fuzzy match over the same files.
+   A session of a workspace not shown has its folders scanned on a worker (scope applied).
+
 | | |
 |---|---|
 | ![Search scope, light](images/search-scope-explorer-light.png) | ![Search scope, dark](images/search-scope-explorer-dark.png) |

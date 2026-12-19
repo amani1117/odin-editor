@@ -276,6 +276,28 @@ Json Server::tools() {
 				   { "timeout_s", prop("integer", "Seconds to wait at most with wait (default 7200)") } },
 			{}),
 		false));
+	// the workspace's index (features/index_search): what Search in Files and quick open look in, in the search scope
+	list.push(tool("search", "Search the workspace",
+		"Search the text of the workspace's files as Odin indexes them: only the folders in the user's search scope, never .git, "
+		"node_modules, build output and the like. Faster and smaller than grep / find over the whole tree: use it to find code. "
+		"Returns \"path:line: text\" lines (context lines \"path-line- text\"), paths relative to your working directory (else "
+		"absolute), capped; when there are more it says how many: narrow the query with path / glob.",
+		schema({ { "query", prop("string", "The text to find (a regular expression with regex: true)") },
+				   { "regex", prop("boolean", "query is a regular expression (ECMAScript)") },
+				   { "case_sensitive", prop("boolean", "Match case (default false)") },
+				   { "path", prop("string", "Only under this folder (absolute, or relative to your working directory)") },
+				   { "glob", prop("string", "Only files matching these globs, comma-separated (\"*.go\", \"src/**/*.ts, !*_test.go\")") },
+				   { "max_results", prop("integer", "Matches shown at most (default 50)") },
+				   { "context", prop("integer", "Lines of context around each match (default 1)") } },
+			{ "query" }),
+		true));
+	list.push(tool("find_files", "Find files",
+		"Find files of the workspace by name, fuzzy as the editor's quick open (\"usrctl\" finds user_controller.go), in the user's "
+		"search scope only. Returns paths, best first.",
+		schema({ { "query", prop("string", "Part of a file name or path") }, { "path", prop("string", "Only under this folder") },
+				   { "max_results", prop("integer", "Paths at most (default 30)") } },
+			{ "query" }),
+		true));
 	// the app itself (the Odin Assistant uses them: src/assistant, docs/features.md): the search scope,
 	// the palette's commands, git's and the app's views
 	list.push(tool("search_scope_get", "Search scope",
@@ -453,7 +475,7 @@ Json Server::wait_for(const std::string& method, const std::string& id, int time
 }
 
 Json Server::call_tool(const std::string& name, const Json& arguments, const Json& progress_token) {
-	static const std::array<const char*, 50> known = { "engine_setup_get", "engine_mcp_add", "engine_mcp_remove", "team_list", "engines_list", "workflow_get", "teammate_set", "teammate_create", "workflow_set", "search_scope_get", "search_scope_set", "editor_commands", "run_editor_command", "open_git", "open_view", "open_workspace", "delegate", "delegation_status", "delegation_result", "delegation_cancel", "run_flow", "request_approval", "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
+	static const std::array<const char*, 52> known = { "search", "find_files", "engine_setup_get", "engine_mcp_add", "engine_mcp_remove", "team_list", "engines_list", "workflow_get", "teammate_set", "teammate_create", "workflow_set", "search_scope_get", "search_scope_set", "editor_commands", "run_editor_command", "open_git", "open_view", "open_workspace", "delegate", "delegation_status", "delegation_result", "delegation_cancel", "run_flow", "request_approval", "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
 		"ask_user", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads", "run_start",
 		"run_stop", "run_restart", "remember", "save_clip", "browser_open", "browser_reload", "browser_screenshot", "browser_console",
 		"browser_network_errors", "browser_dom_query", "browser_click", "browser_type" };
@@ -516,7 +538,8 @@ std::optional<std::string> Server::handle(std::string_view line) {
 					   { "capabilities", Json::object({ { "tools", Json::object({ { "listChanged", false } }) } }) },
 					   { "serverInfo", Json::object({ { "name", kServerName }, { "version", kServerVersion } }) },
 					   { "instructions", "Odin is the editor the user is looking at. Tools to work with it: mark files for review, "
-										 "open a file at a range, show a status, ask a question in a dialog." } }))
+										 "open a file at a range, show a status, ask a question in a dialog, search the workspace's code (search, "
+										 "find_files: only the folders in the user's search scope)." } }))
 			.dump();
 	}
 	if (method == "ping") return response(id, Json::object()).dump();

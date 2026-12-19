@@ -662,7 +662,10 @@ bool Workspace::switch_to(const std::vector<fs::path>& folders, const fs::path& 
 void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 	const fs::path old_key = key();
 	const fs::path old_tabs = tabs_key();
-	const bool project_change = switching && (roots_.empty() || !(roots == roots_) || !files::same_path(file, file_));
+	// another workspace of WORKSPACES is a change even on the same folders (several workspaces may
+	// share a folder, each with its own tabs and sessions)
+	const bool other_workspace = switching_to_ && !tabs_key_.empty() && *switching_to_ != tabs_key_;
+	const bool project_change = switching && (roots_.empty() || !(roots == roots_) || !files::same_path(file, file_) || other_workspace);
 	// another project opened from anywhere (Open Folder, a recent, a link, Back to Project): WORKSPACES
 	// decides which of the window's workspaces it is (one with these folders, or a new one) and switches
 	// to it, which comes back here
@@ -710,8 +713,9 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 	if (project_change) {
 		// the workspace's own tabs; a workspace that has none saved yet: the ones its folder had
 		// (before workspaces had ids), so nothing is lost on the way to the new model
+		// (only the first one opened takes those: a workspace switched to from another starts on its own)
 		if (app_.session().has_tabs(tabs_key()) || tabs_key() == key()) app_.session().restore_tabs(tabs_key(), restore_layout_);
-		else app_.session().restore_tabs(key(), restore_layout_);
+		else if (!other_workspace) app_.session().restore_tabs(key(), restore_layout_);
 	}
 	app_.refresh_chrome();
 	if (roots_.empty()) app_.status("Closed the folder");

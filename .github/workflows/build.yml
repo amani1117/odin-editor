@@ -121,6 +121,9 @@ jobs:
         run: cmake --build build --config $BUILD_TYPE --parallel
 
       - name: Unit tests
+        # the tests' deliberate crashes are not sent to Sentry (the build has the DSN)
+        env:
+          ODIN_NO_CRASH_UPLOAD: "1"
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             xvfb-run -a ctest --test-dir build -C $BUILD_TYPE -LE gpu --output-on-failure

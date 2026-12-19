@@ -1,7 +1,8 @@
 # Crash reports and logs
 
 Odin keeps its own diagnostics **on your computer**. Sending anything to the developers is
-optional, off by default, and only possible in builds that were given a Sentry DSN.
+only possible in builds that were given a Sentry DSN; in those, crash reports are sent by default
+(scrubbed, see below) and can be turned off in Settings › Privacy.
 
 ## On this computer (always on, no network)
 
@@ -70,16 +71,17 @@ Hidden commands (no palette title; the crash ones exist only with `ODIN_ALLOW_CR
 `debug:worker-exception`. `odin-server --crash-test[=how]` does the same for the server; the test
 `crash_end_to_end` (`tests/crash_end_to_end.cmake`) runs it for each kind.
 
-## Sending to Sentry (optional, opt-in)
+## Sending to Sentry (on by default, opt-out)
 
 Two conditions, both needed:
 
 1. **The build has a DSN.** Without one (every open-source build) the Sentry SDK is not even
    downloaded and `src/core/crash_upload.cpp` compiles to stubs.
-2. **The user turned it on**: Settings › Privacy › *Help improve Odin: send crash reports
-   automatically* (off by default). A build with a DSN asks once, at the first launch, with a toast
-   pointing there; the answer stays off until changed. The choice is `<config>/privacy.json`
-   (`send_crash_reports`, `install_id`), read by the editor, the daemon and the remote server alike:
+2. **The user did not turn it off**: Settings › Privacy › *Help improve Odin: send crash reports
+   automatically* (on by default, so every crash can be analyzed and fixed). A build with a DSN says
+   so once, at the first launch, with a toast pointing there. The choice is `<config>/privacy.json`
+   (`send_crash_reports`, `chosen`, `install_id`); a file without `chosen: true` (written in the
+   opt-in days, when `false` was only the default) counts as on. It is read by the editor, the daemon and the remote server alike:
    each only sends when it is `true` on its own machine. *Send Report* on the crash sheet sends that
    one report when the user clicks it, with or without the automatic consent.
 

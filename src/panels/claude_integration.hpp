@@ -29,7 +29,7 @@ inline constexpr const char* kLegacyMarketplace = "custom-editor";
 inline constexpr const char* kLegacyPlugin = "custom-editor-events";
 // raised whenever the plugin's files change, the MCP server's tool list included (unit_mcp pins
 // the list): an installed older version is updated at startup (quietly, through the claude CLI)
-inline constexpr const char* kPluginVersion = "2.3.0";
+inline constexpr const char* kPluginVersion = "2.4.0";
 // the MCP server's tools as Claude Code names them through the plugin (mcp__plugin_odin_odin__*):
 // what --disallowedTools takes to hide them when a session gets the running editor's own server
 inline constexpr const char* kPluginToolsPrefix = "mcp__plugin_odin_odin";

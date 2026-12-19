@@ -243,8 +243,19 @@ void test_unseen_and_bundle() {
 
 void test_privacy() {
 	ed::privacy::Settings s = ed::privacy::load();
-	CHECK(!s.send_crash_reports); // off by default
+	CHECK(s.send_crash_reports); // on by default
+	CHECK(!s.chosen);
 	CHECK(!s.asked);
+	// an older file (the opt-in days): its false was the default, not a choice, so on
+	CHECK(ed::files::write(ed::privacy::file(), "{\"send_crash_reports\": false, \"asked\": true}\n"));
+	CHECK(ed::privacy::load().send_crash_reports);
+	// the user turned it off in Settings: off
+	s.send_crash_reports = false;
+	s.chosen = true;
+	CHECK(ed::privacy::save(s));
+	CHECK(!ed::privacy::load().send_crash_reports);
+	s.chosen = false;
+	CHECK(ed::files::write(ed::privacy::file(), "{}\n"));
 	const std::string id = ed::privacy::install_id();
 	CHECK(id.size() == 36 && id[14] == '4' && id[8] == '-');
 	CHECK(ed::privacy::install_id() == id); // kept

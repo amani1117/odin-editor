@@ -1,8 +1,8 @@
-// Crash reports sent to Sentry: optional and opt-in. Compiled in only when the build was given a
+// Crash reports sent to Sentry: on by default, opt-out. Compiled in only when the build was given a
 // DSN (-DODIN_SENTRY_DSN=... or the environment variable at configure time, docs/crash-reporting.md);
-// an open-source build has none and everything here does nothing. With a DSN, nothing is sent
-// either until the user turns "Send crash reports automatically" on (core/privacy, Settings ›
-// Privacy) — except a report the user sends by hand from the crash sheet.
+// an open-source build has none and everything here does nothing. With a DSN, every crash is sent
+// unless the user turns "Send crash reports automatically" off (core/privacy, Settings › Privacy);
+// a report sent by hand from the crash sheet goes either way.
 //
 // What an event carries: the release (odin-editor@<version>), the environment, an anonymous install
 // id (core/privacy), OS / arch / GPU, the breadcrumbs and the log (core/log: scrubbed), the stack.

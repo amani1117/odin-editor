@@ -335,6 +335,7 @@ bool AgentView::switch_engine(const std::string& engine_id, std::string handoff)
 	nudge_timer_.cancel();
 	// the same session, the same tab, the same conversation on screen: only the engine behind it changes
 	session_->switch_engine(to.id(), std::move(handoff));
+	app_.sessions().apply_scope(key_); // the search scope's folders and workspace map, for the new engine's first turn
 	skill_index_at_ = -1.0; // the new engine's skills
 	set_visible(find_widget(root_, "agent.terminal"), resumes_in_terminal(to.id(), session_->cwd()));
 	if (const engine::EngineProfile* p = to.profile_of();
@@ -1463,6 +1464,7 @@ void AgentView::compact_context() {
 	session_->restart_fresh(handoff_wrap(info.from_engine, files::generic(file),
 		handoff_prompt(blocks, info, files::generic(file), 16000) + pinned_notes_section(read_pinned_notes(files::config_dir(), key_))));
 	forget_engine_session();
+	app_.sessions().apply_scope(key_); // a fresh context: the search scope's folders and workspace map again
 	session_->conversation().add_notice(std::format("Continuing fresh: your next message starts a new {} session with a summary of this one "
 		"(the whole conversation is in {})", eng.name(), files::generic(file)));
 	ctx_shown_.clear();
@@ -1521,6 +1523,7 @@ bool AgentView::apply_context_edit(const ContextEdit& edit, const std::string& n
 	session_->restart_fresh(
 		handoff_wrap(info.from_engine, files::generic(file), handoff_from_selection(blocks, keep, info, notes, summary, files::generic(file), kHandoffInline)));
 	forget_engine_session();
+	app_.sessions().apply_scope(key_); // a fresh context: the search scope's folders and workspace map again
 	log::breadcrumb("session", std::format("{} context edited: kept {} of {}", key_.substr(0, 8), edit.kept_count(), edit.total_count()));
 	session_->conversation().add_notice(context_edited_notice(edit, notes));
 	if (!edit.composer_text().empty()) set_composer_text(edit.composer_text());

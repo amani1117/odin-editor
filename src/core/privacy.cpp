@@ -16,14 +16,16 @@ Settings load() {
 	if (!files::read(file(), text)) return s;
 	const auto json = Json::parse(text);
 	if (!json || !json->is_object()) return s;
-	s.send_crash_reports = (*json)["send_crash_reports"].as_bool(false);
+	s.chosen = (*json)["chosen"].as_bool(false);
+	// the user's own choice, else on (an older file's false was the opt-in default, not a choice)
+	s.send_crash_reports = s.chosen ? (*json)["send_crash_reports"].as_bool(true) : true;
 	s.asked = (*json)["asked"].as_bool(false);
 	s.install_id = (*json)["install_id"].as_string();
 	return s;
 }
 
 bool save(const Settings& s) {
-	Json json = Json::object({ { "send_crash_reports", s.send_crash_reports }, { "asked", s.asked }, { "install_id", s.install_id } });
+	Json json = Json::object({ { "send_crash_reports", s.send_crash_reports }, { "chosen", s.chosen }, { "asked", s.asked }, { "install_id", s.install_id } });
 	return files::write(file(), json.dump() + "\n");
 }
 

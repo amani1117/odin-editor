@@ -84,6 +84,11 @@ set_tests_properties(unit_mcp PROPERTIES TIMEOUT 60)
 add_executable(editor_scope_tests
 	unit_scope.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/search_scope.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/scope_reach.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/workspace_roots.cpp
+	${PROJECT_SOURCE_DIR}/src/remote/target.cpp
+	${PROJECT_SOURCE_DIR}/src/features/index_search.cpp
+	${PROJECT_SOURCE_DIR}/src/features/text_search.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/file_index.cpp
 	${PROJECT_SOURCE_DIR}/src/assistant/assistant_model.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp

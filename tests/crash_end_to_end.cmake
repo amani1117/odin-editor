@@ -9,7 +9,7 @@ foreach(how segv abort terminate)
 	file(MAKE_DIRECTORY "${home}")
 	execute_process(COMMAND ${CMAKE_COMMAND} -E env --unset=ODIN_IPC --unset=ODIN_SESSION --unset=CUSTOM_EDITOR_IPC
 			--unset=CUSTOM_EDITOR_SESSION "HOME=${home}" "XDG_CONFIG_HOME=${home}/.config" "APPDATA=${home}/AppData" ODIN_NO_NOTIFY=1
-			ODIN_ALLOW_CRASH_TEST=1 ODIN_CRASH_TEST_QUIET=1
+			ODIN_ALLOW_CRASH_TEST=1 ODIN_CRASH_TEST_QUIET=1 ODIN_NO_CRASH_UPLOAD=1
 			"${SERVER}" "--crash-test=${how}"
 		RESULT_VARIABLE code OUTPUT_QUIET ERROR_VARIABLE err)
 	if(code EQUAL 0)

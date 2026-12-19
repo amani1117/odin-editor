@@ -73,13 +73,13 @@ void CrashSheet::init() {
 
 void CrashSheet::after_start() {
 	if (const auto report = crash::take_unseen("editor")) show(*report);
-	// builds with Sentry: once, the question (the answer is in Settings › Privacy; off until changed)
+	// builds with Sentry: once, the notice (crash reports are sent unless turned off in Settings › Privacy)
 	if (crash_upload::available()) {
 		privacy::Settings settings = privacy::load();
 		if (!settings.asked) {
 			settings.asked = true;
 			privacy::save(settings);
-			app_.toast().show(Toast::Kind::Info, "Help improve Odin: send crash reports automatically? (off unless you turn it on)", "Privacy Settings\xE2\x80\xA6",
+			app_.toast().show(Toast::Kind::Info, "Odin sends crash reports (scrubbed: no file contents, paths or names) so crashes get fixed. Turn it off in Settings \xE2\x80\xBA Privacy.", "Privacy Settings\xE2\x80\xA6",
 				[this] { app_.layout().open_settings(SettingsModal::kPrivacySection); }, 15.0);
 		}
 	}

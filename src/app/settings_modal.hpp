@@ -44,7 +44,7 @@ private:
 		kThemeApply, kThemeCancel, kFontBrowse, kFontDefault, kLigatures, kSize, kScale, kContrast,
 		kKeymap, kMaxFile, kMaxIndex, kBasesSave, kClaudeExplorer, kClaudePanel, kClaudeInstall, kClaudeUninstall, kKeepAwake, kStallMinutes, kAutoResume, kRuleRemove,
 		kPanelAdd, kPanelRemove, kPanelSave, kOpenFile,
-		kAiDefault, kAiBypass, kAiRefresh, kAiEdit, kAiSave, kAiSetup,
+		kAiDefault, kAiBypass, kAiScope, kAiRefresh, kAiEdit, kAiSave, kAiSetup,
 		kRemoteSsh, kRemoteArgs, kRemoteDir, kRemoteKeep, kRemoteForward, kRemoteMaster, kRemoteCli, kRemoteForget, kRemoteClear,
 		kPrivacySend, kPrivacyFolder, kPrivacyLast, kPrivacyReport,
 		kAcctGoogle, kAcctGithub, kAcctSignIn, kAcctCreate, kAcctLink, kAcctPasteGo, kAcctCancel, kAcctSignOut, kAcctRefresh, kAcctTeam,

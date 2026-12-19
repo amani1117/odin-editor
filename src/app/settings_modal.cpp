@@ -147,6 +147,7 @@ bool SettingsModal::build() {
 	bind_check("set.claude.resume", kAutoResume);
 	Rtext_input_set_committed_callback(find("set.claude.resumemsg"), &SettingsModal::on_resume_committed, this);
 	bind_check("set.ai.bypass", kAiBypass);
+	bind_check("set.ai.scope", kAiScope);
 	bind_button("set.ai.refresh", kAiRefresh);
 	bind_button("set.ai.setup", kAiSetup);
 	bind_button("set.ai.save", kAiSave);
@@ -348,6 +349,7 @@ void SettingsModal::fill() {
 	Rcheckbox_set_checked(find("set.claude.resume"), c.ai_auto_resume);
 	Rtext_input_set_text(find("set.claude.resumemsg"), c.ai_resume_message.c_str());
 	Rcheckbox_set_checked(find("set.ai.bypass"), c.ai_bypass_permissions);
+	Rcheckbox_set_checked(find("set.ai.scope"), c.ai_enforce_scope);
 	fill_ai();
 	// what is installed, looked at again each time Settings opens (in the background)
 	engine::Detector::get().refresh(engine::Registry::get().profiles(), [this, alive = std::weak_ptr<bool>(alive_)] {
@@ -810,6 +812,12 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		app_.sessions().apply_bypass();
 		app_.status(c.ai_bypass_permissions ? "Bypass permissions enabled for all engines." : "Bypass permissions turned off.");
 		break;
+	case kAiScope:
+		c.ai_enforce_scope = checked != 0;
+		write("ai", "enforce_scope", toml_edit::boolean(c.ai_enforce_scope));
+		app_.status(c.ai_enforce_scope ? "Agents are kept inside the search scope (their file tools outside it are denied)."
+									   : "Agents may read and search outside the search scope.");
+		break;
 	case kAiEdit:
 		if (!filling_ && index >= 0) show_ai_engine(index);
 		break;
@@ -879,6 +887,7 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 	case kPrivacySend: {
 		privacy::Settings p = privacy::load();
 		p.send_crash_reports = checked != 0 && crash_upload::available();
+		p.chosen = true; // the user's own choice from now on (the default is on)
 		p.asked = true;
 		if (p.send_crash_reports && p.install_id.empty()) p.install_id = privacy::new_uuid();
 		privacy::save(p);
@@ -1085,7 +1094,7 @@ void SettingsModal::fill_privacy() {
 	Rcheckbox_set_checked(send, available && p.send_crash_reports);
 	Rwidget_set_enabled(send, available);
 	set_text(find("set.privacy.server"),
-		available ? std::format("This build can send crash reports to the Odin developers' Sentry ({} handler). Off unless you turn it on.", crash_upload::backend())
+		available ? std::format("This build can send crash reports to the Odin developers' Sentry ({} handler). On by default (scrubbed) so crashes get fixed; turn it off here.", crash_upload::backend())
 				  : std::string("This build has no crash-report server: nothing can be sent. Reports stay on this computer; Report a Problem makes a zip to send by hand."));
 	set_text(find("set.privacy.where"), std::format("Local reports: {}   ·   Log: {}", scrub::paths(crash::crashes_dir().string()),
 		scrub::paths((files::config_dir() / "logs" / "odin.log").string())));

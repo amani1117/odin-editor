@@ -518,11 +518,11 @@ editor). Design, protocol and status: [docs/remote.md](docs/remote.md).
   the logs and the latest reports into Downloads for you to send by hand.
 - **Scrubbed before it is written.** Home paths become `~`; e-mails and tokens (`glpat-`, `ghp_`,
   `sk-ant-`…) are removed. No prompt, no answer, no file content, no environment variable.
-- **Sentry is optional and opt-in.** Only a build given a DSN at configure time
+- **Sentry: on by default, opt-out.** Only a build given a DSN at configure time
   (`-DODIN_SENTRY_DSN=…`, the `ODIN_SENTRY_DSN` environment variable, or a gitignored
   `cmake/sentry.local.cmake`) contains the Sentry SDK; open-source builds have none and send
-  nothing. Even then nothing is sent until you turn on *Settings › Privacy › Send crash reports
-  automatically* (off by default); events carry an anonymous random install id, never a name,
+  nothing. In those builds crash reports are sent unless you turn off *Settings › Privacy › Send
+  crash reports automatically* (on by default); events carry an anonymous random install id, never a name,
   e-mail, host name or IP. See [docs/crash-reporting.md](docs/crash-reporting.md), including how to
   upload debug symbols (`scripts/upload_symbols.sh`).
 

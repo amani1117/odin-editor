@@ -86,6 +86,17 @@ void Sessions::init() {
 	dir_ = files::config_dir() / "claude";
 	records_ = session::load_records(dir_ / "sessions.tsv");
 	approvals_ = std::make_unique<session::Approvals>(app_);
+	// the search scope changed: the open sessions' extra folders and workspace map follow (the next start
+	// of the engine, the first turn of one not started yet)
+	app_.workspace().on_scope_changed([this, alive = std::weak_ptr<bool>(alive_)] {
+		const auto a = alive.lock();
+		if (!a || !*a) return;
+		std::vector<std::string> keys;
+		for (const auto& v : views_)
+			if (v && v->valid()) keys.push_back(v->key());
+		for (const std::string& k : keys) apply_scope(k);
+		warm_scope_details(); // the map's lines read now, before the next session starts
+	});
 	// the usage log's title and origin of a session (session/usage_log)
 	session::AgentSession::set_usage_describer([this](const session::AgentSession& s, std::string& title, std::string& origin) {
 		if (const SessionRecord* r = record(s.key()); r && !r->title.empty()) title = r->title;
@@ -367,7 +378,7 @@ std::string Sessions::new_session(const fs::path& cwd, const std::string& agent,
 		return {};
 	}
 	const std::string engine_id = engine_for(agent, chosen_engine);
-	const fs::path root = session::find_repo_root(cwd);
+	fs::path root = session::find_repo_root(cwd);
 	SessionRecord fresh;
 	fresh.key = std::format("{}-{}", now_seconds(), ++counter_);
 	fresh.repo = files::generic(root);
@@ -400,6 +411,14 @@ std::string Sessions::new_session(const fs::path& cwd, const std::string& agent,
 		fresh.workspace = app_.workspaces().workspace_for_folder(cwd, false);
 		if (!fresh.workspace.empty() && fresh.workspace != app_.workspaces().active_id() && !app_.workspaces().activate(fresh.workspace))
 			return {};
+	}
+	// the workspace's search scope narrower than everything: the session runs in its first in-scope folder (the
+	// one chosen, else the current file's) with the other ones beside it, the excluded ones left out
+	// (session/session_scope.cpp); no scope: as above
+	{
+		const std::string before = fresh.cwd;
+		apply_reach(fresh, true);
+		if (fresh.cwd != before) root = fs::path(fresh.repo);
 	}
 	records_.insert(records_.begin(), std::move(fresh));
 	SessionRecord& r = records_.front();
@@ -526,6 +545,7 @@ session::AgentView* Sessions::open_view(SessionRecord& r, bool start, bool shown
 	host.show_clips = [this](const std::string& key) { show_clips(key); };
 	host.always_allow = [this](const std::string& key, size_t block) { always_allow(key, block); };
 	host.continue_in = [this](const std::string& key, const std::string& engine) { continue_in(key, engine); };
+	apply_reach(r, false); // the search scope's folders beside its own (resumed: its folder stays)
 	views_.push_back(std::make_unique<session::AgentView>(app_, std::move(host), r));
 	if (zen_) views_.back()->set_zen(true);
 	session::AgentView* v = views_.back().get();
@@ -535,6 +555,8 @@ session::AgentView* Sessions::open_view(SessionRecord& r, bool start, bool shown
 		return nullptr;
 	}
 	if (!changes_scope_.empty()) v->set_scope_filter(changes_scope_);
+	// the workspace map in its first-turn instructions (a search scope set: session/session_scope.cpp)
+	if (std::string map = workspace_map_of(r.key); !map.empty()) v->session().set_system_prompt(std::move(map));
 	if (const session::ClipList* clips = clips_of(r.key)) v->set_clip_count(clips->items().size());
 	if (!shown) return v; // a background session (a routine's): not in the panes
 	v->show();
@@ -731,7 +753,13 @@ void Sessions::resume_past(const session::PastSession& session, bool terminal) {
 	if (!r->started) r->started = session.updated;
 	// its workspace: the one holding its folder, else a new one for it (the active one takes it when it
 	// has no folder yet)
-	if (app_.workspaces().ready()) {
+	// A past session resumed from a workspace whose folders hold it comes into that workspace (several
+	// workspaces may share a folder: the one the user is in), unless it is running in another one now
+	const bool running = view_of(r->key) || live_of(r->key);
+	if (app_.workspaces().ready() && !running && app_.workspace().has_folder() && !app_.workspaces().active_id().empty() &&
+		in_workspace(r->repo, r->cwd)) {
+		r->workspace = app_.workspaces().active_id();
+	} else if (app_.workspaces().ready()) {
 		bool by_active = false;
 		const std::string ws = app_.workspaces().workspace_of(*r, &by_active);
 		const bool named = !r->workspace.empty() && ws == r->workspace;

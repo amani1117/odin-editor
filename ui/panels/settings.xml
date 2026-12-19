@@ -169,6 +169,10 @@
 					<Button Name="set.ai.refresh" Style="Flat" Tooltip="Look again: installed, where, its version, logged in">Check Again</Button>
 				</HBox>
 				<Label Class="muted" FontSize="12" Wrap="true">New sessions start on it. AI: New Session… (the + of AI SESSIONS) picks another one for a session; a session keeps its engine, its header's engine menu continues it in another one.</Label>
+				<HBox Spacing="8">
+					<Checkbox Style="Switch" Name="set.ai.scope" Slot.VAlign="Center" Tooltip="With a search scope set in the Explorer, Odin denies an agent's Read, Grep, Glob, Edit or Write in a folder out of scope (on every engine, bypass mode too). Tools an engine runs without asking are limited only by where the session runs and its instructions.">Keep agents inside the search scope</Checkbox>
+					<Spacer Slot.Fill="1"/>
+				</HBox>
 				<VBox Name="set.ai.engines" Spacing="6"/>
 				<Label Class="section" Slot.Padding="0,8,0,0">ENGINE SETTINGS</Label>
 				<HBox Spacing="8">

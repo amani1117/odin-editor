@@ -33,6 +33,9 @@
 #include "git/git.hpp"
 #include "git/status_engine.hpp"
 #include "git/repo_files.hpp"
+#include "features/index_search.hpp"
+#include "features/palette.hpp"
+#include "workspace/scope_reach.hpp"
 
 #include <algorithm>
 #include <format>
@@ -358,6 +361,10 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 		run_editor_command(params, std::move(reply));
 		return;
 	}
+	if (method == "search" || method == "find_files") {
+		index_tool(method, params, std::move(reply));
+		return;
+	}
 	if (team_tool(method, params, reply)) return;
 	if (engine_tool(method, params, reply)) return;
 	Json result;
@@ -431,6 +438,78 @@ std::string join(const std::vector<std::string>& list, size_t at_most = 12) {
 }
 
 } // namespace
+
+// search / find_files (features/index_search): the index of the calling session's workspace, in scope, read on a worker
+void EditorBridge::index_tool(const std::string& method, const Json& params, ipc::Server::Reply reply) {
+	auto answer = [reply](std::string out, bool error) { reply(Json::object({ { "result", text(out, error) } })); };
+	if (app_.workspace().remote()) {
+		answer(method + " searches a local workspace's index; on a remote, use your own search tools there.", true);
+		return;
+	}
+	const std::string query = params["query"].as_string();
+	if (query.empty()) {
+		answer(method + " needs a query.", true);
+		return;
+	}
+	const fs::path cwd(params["cwd"].as_string());
+	const fs::path under = tool_path(params, "path");
+	index_search::Query q;
+	q.text = query;
+	q.regex = params["regex"].as_bool();
+	q.match_case = params["case_sensitive"].as_bool();
+	q.glob = params["glob"].as_string();
+	q.max_results = static_cast<size_t>(std::clamp(params["max_results"].as_int(method == "search" ? 50 : 30), 1, 500));
+	q.context = std::clamp(params["context"].as_int(1), 0, 10);
+	q.max_file_size = static_cast<std::uintmax_t>(std::max(0, app_.config().max_file_size_kb)) * 1024u;
+	if (q.max_file_size == 0) q.max_file_size = 2u * 1024u * 1024u;
+	app_.sessions().scope_files(params["session"].as_string(), cwd,
+		[method, q, cwd, under, answer](std::vector<Sessions::IndexedFile> list, WorkspaceRoots roots) mutable {
+			if (list.empty()) {
+				answer("The workspace's index has no file yet (no folder open, still indexing, or nothing in the search scope).", true);
+				return;
+			}
+			run_async([method, q, cwd, under, answer, list = std::move(list), roots = std::move(roots)]() mutable {
+				std::string result;
+				bool error = false;
+				if (!under.empty()) {
+					if (const auto idx = scope::index_of(roots, files::generic(under))) q.under = *idx;
+					else {
+						result = std::format("{} is not in the workspace (its folders: {}).", files::generic(under), scope::absolute_of(roots, ""));
+						error = true;
+					}
+				}
+				if (!error) {
+					// how the output names a file: relative to the session's folder, else absolute
+					std::string base = files::generic(cwd.lexically_normal());
+					while (base.size() > 1 && base.back() == '/') base.pop_back();
+					std::vector<index_search::File> files_list;
+					files_list.reserve(list.size());
+					for (Sessions::IndexedFile& f : list) {
+						index_search::File file;
+						file.absolute = roots.absolute(f.index_path);
+						const std::string abs = files::generic(file.absolute);
+						file.shown = !base.empty() && scope::is_under(abs, base) && abs.size() > base.size() ? abs.substr(base.size() + 1) : abs;
+						file.index_path = std::move(f.index_path);
+						files_list.push_back(std::move(file));
+					}
+					const bool any_under = q.under.empty() ||
+						std::any_of(files_list.begin(), files_list.end(), [&](const index_search::File& f) { return scope::is_under(f.index_path, q.under); });
+					if (!any_under) {
+						result = std::format("No indexed file under {}: it is out of the user's search scope (or not indexed). Search the in-scope folders.",
+							files::generic(under));
+						error = true;
+					} else if (method == "search") {
+						result = index_search::grep(files_list, q);
+						error = result.starts_with("Bad regular expression") || result.starts_with("search needs");
+					} else {
+						result = index_search::find_files(files_list, q.text, q.max_results,
+						[](std::string_view a, std::string_view b) { return Palette::fuzzy_score(a, b); }, q.under);
+					}
+				}
+				post_ui([answer, result = std::move(result), error] { answer(result, error); });
+			});
+		});
+}
 
 Json EditorBridge::search_scope_get() {
 	const Workspace& ws = app_.workspace();

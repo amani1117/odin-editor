@@ -571,7 +571,9 @@ std::string Team::maestro_roster(std::string_view prefix, const std::string& ses
 	on.user_agents = user_agents_label();
 	on.project_agents = project_agents_label();
 	// how the session's engine delegates, the instructions it reads itself
-	const engine::EngineProfile& session = engine::setup_of(on.session_engine)->profile();
+	// (the Setup held while its profile is read: setup_of returns a fresh one, gone at the end of the line)
+	const auto setup = engine::setup_of(on.session_engine);
+	const engine::EngineProfile& session = setup->profile();
 	on.native_subagents = session.native_subagents;
 	on.instructions = team::setup_source(on.session_engine, on.session_name, session.instructions_files);
 	return team::maestro_section(members_, skills_, mcp_servers_, prefix, engine_skills_, on);

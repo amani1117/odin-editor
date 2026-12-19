@@ -5,6 +5,8 @@
 #include "assistant/assistant_model.hpp"
 #include "workspace/file_index.hpp"
 #include "workspace/search_scope.hpp"
+#include "workspace/scope_reach.hpp"
+#include "features/index_search.hpp"
 
 #include "core/files.hpp"
 
@@ -332,6 +334,207 @@ void test_assistant() {
 	CHECK(std::find(as::view_names().begin(), as::view_names().end(), "pipelines") != as::view_names().end());
 }
 
+
+// ---- the search scope as the sessions' reach (workspace/scope_reach) ----
+
+void test_top_in_scope() {
+	using ed::scope::top_in_scope;
+	SearchScope s;
+	// no rules: the roots themselves
+	CHECK(top_in_scope(s, { "" }) == std::vector<std::string>{ "" });
+	CHECK((top_in_scope(s, { "web", "api" }) == std::vector<std::string>{ "api", "web" }));
+	// "only" three repositories of one root (~/dev): those three
+	s.only({ "repoA", "repoB", "repoC" });
+	CHECK((top_in_scope(s, { "" }) == std::vector<std::string>{ "repoA", "repoB", "repoC" }));
+	// an include nested in another included folder collapses to the outermost
+	s.include({ "repoA/src" });
+	CHECK((top_in_scope(s, { "" }) == std::vector<std::string>{ "repoA", "repoB", "repoC" }));
+	// an include inside an excluded parent counts
+	SearchScope e;
+	e.exclude({ "svc" });
+	e.include({ "svc/billing" });
+	CHECK((top_in_scope(e, { "" }) == std::vector<std::string>{ "" })); // the root is in scope: it holds everything
+	SearchScope o;
+	o.only({ "svc/billing", "web" });
+	CHECK((top_in_scope(o, { "" }) == std::vector<std::string>{ "svc/billing", "web" }));
+	// several roots: a root in scope is a top folder, an excluded root's included folders are
+	SearchScope m;
+	m.exclude({ "infra" });
+	m.include({ "infra/modules" });
+	CHECK((top_in_scope(m, { "api", "infra", "web" }) == std::vector<std::string>{ "api", "infra/modules", "web" }));
+	// nothing included at all
+	SearchScope none;
+	none.set_rules({ { "", false } });
+	CHECK(top_in_scope(none, { "" }).empty());
+}
+
+void test_excluded_folders() {
+	using ed::scope::excluded_folders;
+	SearchScope s;
+	CHECK(excluded_folders(s, { "a", "b" }).empty());
+	s.only({ "repoA", "repoB" });
+	CHECK((excluded_folders(s, { "repoA", "repoB", "repoC", "repoD", "repoE" }) == std::vector<std::string>{ "repoC", "repoD", "repoE" }));
+	// the parent of an included folder is not "excluded" (it holds one in scope); nested excluded collapse
+	SearchScope e;
+	e.exclude({ "svc", "infra", "infra/old" });
+	e.include({ "svc/billing" });
+	CHECK((excluded_folders(e, { "svc", "infra", "web", "infra/old", "" }) == std::vector<std::string>{ "infra" }));
+}
+
+void test_session_reach() {
+	using ed::scope::Reach;
+	using ed::scope::session_reach;
+	const std::vector<std::string> tops = { "/dev/repoA", "/dev/repoB", "/dev/repoC" };
+	CHECK(!session_reach({}, "/dev", "", true));
+	// the workspace's root chosen (out of scope): the first top folder, the others beside it
+	CHECK((*session_reach(tops, "/dev", "", true) == Reach{ "/dev/repoA", { "/dev/repoB", "/dev/repoC" } }));
+	// the current file's folder wins
+	CHECK((*session_reach(tops, "/dev", "/dev/repoC/src/x", true) == Reach{ "/dev/repoC", { "/dev/repoA", "/dev/repoB" } }));
+	// a folder chosen inside one: kept
+	CHECK((*session_reach(tops, "/dev/repoB/svc", "/dev/repoC", true) == Reach{ "/dev/repoB/svc", { "/dev/repoA", "/dev/repoC" } }));
+	// a resumed session: its folder stays; the tops inside it are not extra folders
+	CHECK((*session_reach(tops, "/dev", "", false) == Reach{ "/dev", {} }));
+	CHECK((*session_reach(tops, "/dev/repoA", "", false) == Reach{ "/dev/repoA", { "/dev/repoB", "/dev/repoC" } }));
+	// a folder named alike is not inside
+	CHECK((*session_reach({ "/dev/api" }, "/dev/api-v2", "", false) == Reach{ "/dev/api-v2", { "/dev/api" } }));
+}
+
+void test_enforcement() {
+	using ed::Json;
+	using ed::scope::out_of_scope;
+	using ed::scope::scope_denial;
+	using ed::scope::tool_paths;
+	const ed::WorkspaceRoots one({ fs::path("/dev") });
+	SearchScope s;
+	// no scope: nothing denied
+	CHECK(!scope_denial(s, one, "Read", Json::object({ { "file_path", "/dev/repoD/a.go" } }), "/dev/repoA"));
+	s.only({ "repoA", "repoB" });
+	auto deny = [&](const char* tool, Json input, const char* cwd = "/dev/repoA") { return scope_denial(s, one, tool, input, cwd); };
+	// in scope
+	CHECK(!deny("Read", Json::object({ { "file_path", "/dev/repoA/main.go" } })));
+	CHECK(!deny("Edit", Json::object({ { "file_path", "main.go" } })));
+	CHECK(!deny("Grep", Json::object({ { "pattern", "foo" } }))); // no path: the session's folder
+	CHECK(!deny("Glob", Json::object({ { "pattern", "**/*.go" } })));
+	CHECK(!deny("Read", Json::object({ { "file_path", "/etc/hosts" } }))); // outside the workspace: not the scope's business
+	CHECK(!deny("Bash", Json::object({ { "command", "cat /dev/repoD/x" } }))); // Bash: never
+	// out of scope
+	const auto r = deny("Read", Json::object({ { "file_path", "/dev/repoD/src/a.go" } }));
+	CHECK(r && *r == "outside the workspace's search scope (/dev/repoD); change it in the Explorer");
+	CHECK(deny("Write", Json::object({ { "file_path", "../repoE/x.txt" } })));
+	CHECK(deny("NotebookEdit", Json::object({ { "notebook_path", "/dev/repoD/n.ipynb" } })));
+	CHECK(deny("LS", Json::object({ { "path", "/dev/repoD" } })));
+	CHECK(deny("Grep", Json::object({ { "pattern", "x" }, { "path", "/dev/repoD/src" } })));
+	CHECK(deny("Glob", Json::object({ { "pattern", "/dev/repoD/**/*.ts" } })));
+	CHECK(deny("Delete", Json::object({ { "file_path", "/dev/repoD/a" } }))); // an ACP agent's tool, mapped
+	CHECK(deny("Read", Json::object({ { "file_path", "/dev/repoA-old/a" } }))); // a sibling named alike is out
+	// the parent of the included folders: read / listed, not searched as a whole
+	CHECK(!deny("LS", Json::object({ { "path", "/dev" } })));
+	const auto p = deny("Grep", Json::object({ { "pattern", "x" }, { "path", "/dev" } }));
+	CHECK(p && p->starts_with("outside the workspace's search scope (/dev: it holds excluded folders"));
+	CHECK(deny("Glob", Json::object({ { "pattern", "**/*.go" }, { "path", "/dev" } })));
+	CHECK(deny("Read", Json::object({ { "file_path", "/dev/README.md" } }))); // a file of the root, out of scope
+	// an excluded folder inside an included one
+	s.exclude({ "repoA/testdata" });
+	const auto t = deny("Read", Json::object({ { "file_path", "/dev/repoA/testdata/big/x.json" } }));
+	CHECK(t && t->find("(/dev/repoA/testdata)") != std::string::npos);
+	// several roots: index paths start with the root's name
+	const ed::WorkspaceRoots two({ fs::path("/src/api"), fs::path("/src/web") });
+	SearchScope m;
+	m.exclude({ "web" });
+	CHECK(out_of_scope(m, two, "/src/web/app.ts", false) == std::optional<std::string>("/src/web"));
+	CHECK(!out_of_scope(m, two, "/src/api/main.go", false));
+	// tool_paths: relative against cwd, '~', an absolute glob's folder
+	const auto g = tool_paths("Glob", Json::object({ { "pattern", "/dev/x/*/y/**" }, { "path", "sub" } }), "/dev/repoA");
+	CHECK(g.size() == 2 && g[0].path == "/dev/repoA/sub" && g[0].searching && g[1].path == "/dev/x");
+	CHECK(tool_paths("Read", Json::object({ { "file_path", "./a/../b.txt" } }), "/w")[0].path == "/w/b.txt");
+}
+
+void test_workspace_map(const fs::path& tmp) {
+	const fs::path dev = tmp / "map";
+	std::error_code ec;
+	fs::create_directories(dev / "api", ec);
+	fs::create_directories(dev / "web", ec);
+	fs::create_directories(dev / "lib", ec);
+	fs::create_directories(dev / "tool", ec);
+	fs::create_directories(dev / "bare", ec);
+	ed::files::write(dev / "api" / "README.md", "[![build](x)](y)\n\n# Payments API\n\nHandles payments. And more.\n");
+	ed::files::write(dev / "web" / "README.md", "# web\n\nThe customer-facing **web** app. Built with Vite.\n");
+	ed::files::write(dev / "lib" / "package.json", R"({"name": "@acme/lib", "description": "Shared helpers"})");
+	ed::files::write(dev / "tool" / "go.mod", "module github.com/acme/tool\n\ngo 1.22\n");
+	CHECK(ed::scope::folder_about((dev / "api").generic_string()) == "Payments API");
+	CHECK(ed::scope::folder_about((dev / "web").generic_string()) == "The customer-facing web app.");
+	CHECK(ed::scope::folder_about((dev / "lib").generic_string()) == "@acme/lib (npm): Shared helpers");
+	CHECK(ed::scope::folder_about((dev / "tool").generic_string()) == "github.com/acme/tool (Go)");
+	CHECK(ed::scope::folder_about((dev / "bare").generic_string()).empty());
+	CHECK(ed::scope::workspace_map({}, { "/x" }).empty());
+	const std::string map = ed::scope::workspace_map({ { "/dev/api", "Payments API" }, { "/dev/bare", "" } }, { "/dev/old", "/dev/infra" });
+	CHECK(map.starts_with("## Workspace\n"));
+	CHECK(map.find("- /dev/api: Payments API\n") != std::string::npos && map.find("- /dev/bare\n") != std::string::npos);
+	CHECK(map.find("Out of scope, do not search or read (in /dev): old, infra (2 folders)") != std::string::npos);
+	CHECK(map.find("`search`") != std::string::npos && map.find("`find_files`") != std::string::npos);
+	// at most `cap` folders
+	std::vector<ed::scope::MapFolder> many;
+	for (int i = 0; i < 45; ++i) many.push_back({ "/dev/r" + std::to_string(i), "" });
+	const std::string capped = ed::scope::workspace_map(many, {});
+	CHECK(capped.find("- +5 more") != std::string::npos && capped.find("/dev/r40") == std::string::npos);
+	CHECK(capped.size() < 2000);
+}
+
+void test_index_search(const fs::path& tmp) {
+	namespace is = ed::index_search;
+	const fs::path root = tmp / "idx";
+	std::error_code ec;
+	fs::create_directories(root / "src", ec);
+	ed::files::write(root / "src" / "a.go", "package a\n\nfunc Hello() {\n\treturn\n}\n\nfunc HelloWorld() {}\n");
+	ed::files::write(root / "src" / "b.ts", "export const hello = 1;\n");
+	ed::files::write(root / "bin.dat", std::string("hello\0\x01", 7));
+	std::vector<is::File> files = { { "src/a.go", "src/a.go", root / "src" / "a.go" }, { "src/b.ts", "src/b.ts", root / "src" / "b.ts" },
+		{ "bin.dat", "bin.dat", root / "bin.dat" } };
+	is::Query q;
+	q.text = "hello";
+	std::string out = is::grep(files, q);
+	CHECK(out.starts_with("3 matches in 2 files\n"));
+	CHECK(out.find("src/a.go:3: func Hello() {\n") != std::string::npos);
+	CHECK(out.find("src/a.go-4- return\n") != std::string::npos); // context, indentation dropped
+	CHECK(out.find("src/b.ts:1: export const hello = 1;") != std::string::npos);
+	CHECK(out.find("bin.dat") == std::string::npos); // binary skipped
+	// case, regex, glob, path, the cap
+	q.match_case = true;
+	CHECK(is::grep(files, q).starts_with("1 match in 1 file"));
+	q.match_case = false;
+	q.regex = true;
+	q.text = "func \\w+World";
+	CHECK(is::grep(files, q).starts_with("1 match in 1 file\nsrc/a.go-6-"));
+	q.regex = false;
+	q.text = "hello";
+	q.glob = "*.ts";
+	CHECK(is::grep(files, q).starts_with("1 match in 1 file"));
+	q.glob.clear();
+	q.under = "nothing";
+	CHECK(is::grep(files, q).starts_with("No match for hello"));
+	q.under.clear();
+	q.max_results = 1;
+	q.context = 0;
+	out = is::grep(files, q);
+	CHECK(out.starts_with("3 matches in 2 files, 1 shown. 2 more matches, narrow the query"));
+	q.text = "(";
+	q.regex = true;
+	CHECK(is::grep(files, q).starts_with("Bad regular expression"));
+	// file names, fuzzy: the file name worth more
+	auto score = [](std::string_view query, std::string_view candidate) -> int {
+		size_t at = 0;
+		for (char c : query) {
+			at = candidate.find(c, at);
+			if (at == std::string_view::npos) return -1;
+			++at;
+		}
+		return 100 - static_cast<int>(candidate.size());
+	};
+	const std::string found = is::find_files(files, "bts", 10, score);
+	CHECK(found.starts_with("1 file matches\nsrc/b.ts\n"));
+	CHECK(is::find_files(files, "zzz", 10, score).starts_with("No file"));
+}
+
 } // namespace
 
 int main() {
@@ -345,6 +548,12 @@ int main() {
 	test_index_filtering(tmp);
 	test_selection();
 	test_assistant();
+	test_top_in_scope();
+	test_excluded_folders();
+	test_session_reach();
+	test_enforcement();
+	test_workspace_map(tmp);
+	test_index_search(tmp);
 	fs::remove_all(tmp, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

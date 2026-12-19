@@ -322,6 +322,16 @@ the team's roster when Kiro is the default engine; with Codex, Gemini or OpenCod
 Connectors), steering, specs (the hub's Kiro tab). "Kiro: Publish the Team as Kiro Agents" writes
 `~/.kiro/agents/odin-<id>.json` (only those; the `custom-editor-<id>.json` files of before the rename are removed when the team is published again).
 
+## The search scope on every engine
+
+A workspace's search scope bounds its sessions whatever the engine: the folder they run in and
+their extra folders (Claude Code `--add-dir`, ACP `additionalDirectories` or a first-turn note),
+a `## Workspace` map in the first-turn instructions (`--append-system-prompt` / `<instructions>`),
+Odin's approver denying file tools outside the scope (ACP tool calls are mapped onto Claude Code's
+names first), and Odin's `search` / `find_files` MCP tools. See docs/features.md, "Search scope".
+An ACP session that the editor starts before the first message (its `session/new` answered
+already) still gets the carried persona and instructions with that first message.
+
 ## Switching engine (Mod+Alt+E)
 
 "AI: Switch Engine…" (`Mod+Alt+E`, or a click on the engine in the status bar) changes the engine
