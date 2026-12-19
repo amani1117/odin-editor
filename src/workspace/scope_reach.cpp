@@ -265,7 +265,8 @@ std::vector<ToolPath> tool_paths(std::string_view tool, const Json& input, std::
 		if (input["pattern"].is_string()) {
 			std::string pattern = input["pattern"].as_string();
 			if (pattern.starts_with("~/")) pattern = files::generic(files::home()) + pattern.substr(1);
-			if (fs::path(pattern).is_absolute()) {
+			// (a root directory, not is_absolute: on Windows "/dev/x" has no drive and still is one)
+			if (fs::path(pattern).has_root_directory()) {
 				const size_t wild = pattern.find_first_of("*?[{");
 				std::string head = pattern.substr(0, wild);
 				if (wild != std::string::npos) {
